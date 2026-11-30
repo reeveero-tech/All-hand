@@ -118,6 +118,9 @@ async def exec_(request: Request):
             except ProcessLookupError:
                 pass
             out, er = await proc.communicate()
+        leftover = jail.kill_uid(uid)  # background children, daemons, fork bombs: nothing outlives the call
+        if proc.returncode in (-9, -24) and time.monotonic() - t0 >= timeout - 0.5:
+            timed_out = True  # killed by the CPU limit
         try:
             os.remove(script)
         except OSError:
@@ -125,7 +128,7 @@ async def exec_(request: Request):
     STATE["stats"]["timeout" if timed_out else ("ok" if proc.returncode == 0 else "nonzero")] += 1
     res = {"ok": not timed_out and proc.returncode == 0, "exit": proc.returncode, "timed_out": timed_out,
            "stdout": jail.clip(out.decode(errors="replace")), "stderr": jail.clip(er.decode(errors="replace")),
-           "elapsed_s": round(time.monotonic() - t0, 2), "files": jail.listing(ws)}
+           "elapsed_s": round(time.monotonic() - t0, 2), "files": jail.listing(ws), "killed_leftovers": leftover}
     log.info("exec ws=%s lang=%s exit=%s timeout=%s %.1fs", ws[:12], lang, proc.returncode, timed_out, res["elapsed_s"])
     return res
 

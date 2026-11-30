@@ -84,3 +84,21 @@ def listing(ws: str, limit: int = 200) -> list[dict]:
             if len(out) >= limit:
                 return out
     return out
+
+
+def kill_uid(uid: int) -> int:
+    """SIGKILL every process left by a workspace uid (a job's children must not outlive it). Returns how many."""
+    import signal
+    n = 0
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                line = next((ln for ln in f if ln.startswith("Uid:")), "")
+            if line and int(line.split()[1]) == uid:
+                os.kill(int(pid), signal.SIGKILL)
+                n += 1
+        except (OSError, ValueError, StopIteration):
+            continue
+    return n
