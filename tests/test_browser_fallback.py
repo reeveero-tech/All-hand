@@ -124,3 +124,17 @@ def test_worker_soft_block_pages_are_not_content():
     assert safety.soft_block("نعتذر", "نعتذر! حدث خطأ أثناء محاولتنا لمعالجة طلبك.")  # amazon.sa error page
     assert safety.soft_block("Access Denied", "You don't have permission to access this server. Reference #18.x")
     assert not safety.soft_block("Coffee", "Cold brew coffee 250 ml Price 9.50 SAR " * 100)
+
+
+def test_site_that_refuses_the_browser_is_reported_blocked(monkeypatch):
+    async def plain(url, timeout=20.0):
+        return {**raw(ok=False, error="خطأ: ReadTimeout"), "url": url}
+
+    async def render(self, req):
+        return browser.BrowserResult(False, req.url, failure="blocked_by_site")
+    monkeypatch.setenv("BROWSER_WORKER_URL", "http://browser:8000")
+    monkeypatch.setenv("BROWSER_WORKER_SECRET", SECRET)
+    monkeypatch.setattr(tools, "fetch_raw_httpx", plain)
+    monkeypatch.setattr(browser.BrowserClient, "render", render)
+    rd = run(tools.read_url("https://edge.example/p", main_text=False))
+    assert rd["failure"] == "blocked" and any("blocked_by_site" in n for n in rd["notes"])

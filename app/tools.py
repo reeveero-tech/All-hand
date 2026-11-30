@@ -244,6 +244,8 @@ async def read_url(url: str, max_chars: int = 120_000, main_text: bool = True) -
         rd["failure"] = classify_failure(raw["error"] or "")
         if br.get("needs_human"):
             rd.update(failure="access_wall", wall={"captcha": "challenge"}.get(br["needs_human"], br["needs_human"]))
+        elif br.get("failure") == "blocked_by_site":
+            rd["failure"] = "blocked"  # the site refused the plain reader and a real browser too; not worked around
         return rd
     body, ctype = raw["body"], raw["ctype"]
     s = documents.sniff(body, ctype, raw["url"])
@@ -286,7 +288,7 @@ async def read_url(url: str, max_chars: int = 120_000, main_text: bool = True) -
             info = rx.extract(txt)
             full = _html_to_text(txt)
             if not info["offers"]:
-                info["offers"] = rx.listing_offers(full)
+                info["offers"] = rx.card_offers(txt, raw["url"]) or rx.listing_offers(full)
             main = await documents.main_text(body, charset) if main_text else None
             use_main = bool(main) and len(main) >= 200
             rd.update(kind="html", text=(main if use_main else full)[:max_chars], tables=info["tables"],
