@@ -104,3 +104,16 @@ def detect_gate(url: str, html: str, text: str, has_password: bool) -> str | Non
     return None
 
 
+
+# A 200 page that is really the site's "sorry, something went wrong / you were blocked" page: not content.
+SOFT_BLOCK_TITLES = ("نعتذر", "Sorry! Something went wrong!", "Access Denied", "Attention Required!", "403 Forbidden",
+                     "Robot Check", "Service Unavailable")
+SOFT_BLOCK_TEXT = ("حدث خطأ أثناء محاولتنا لمعالجة طلبك", "Sorry! Something went wrong", "You don't have permission to access",
+                   "Request blocked", "has been blocked", "Reference #")
+
+
+def soft_block(title: str, text: str) -> bool:
+    t, body = (title or "").strip(), (text or "")[:4000]
+    if len((text or "").strip()) > 3000:
+        return False
+    return t in SOFT_BLOCK_TITLES or any(m in body for m in SOFT_BLOCK_TEXT)

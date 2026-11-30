@@ -118,3 +118,9 @@ def test_worker_gate_detection():
     assert safety.detect_gate("https://shop.example/login", "<form></form>", "Sign in", True) == "login"
     assert safety.detect_gate(u, "<form></form>", "Enter the verification code we sent", True) == "mfa"
     assert safety.detect_gate(u, RENDERED, "Cold brew coffee 250 ml Price 9.50 SAR " * 30, False) is None
+
+
+def test_worker_soft_block_pages_are_not_content():
+    assert safety.soft_block("نعتذر", "نعتذر! حدث خطأ أثناء محاولتنا لمعالجة طلبك.")  # amazon.sa error page
+    assert safety.soft_block("Access Denied", "You don't have permission to access this server. Reference #18.x")
+    assert not safety.soft_block("Coffee", "Cold brew coffee 250 ml Price 9.50 SAR " * 100)

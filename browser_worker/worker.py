@@ -45,6 +45,8 @@ ACTIONS = ("render", "screenshot_text")
 UA = os.environ.get("BROWSER_UA", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
                                   "Chrome/131.0.0.0 Safari/537.36")
 LOCALE = os.environ.get("BROWSER_LOCALE", "ar-SA")
+# "chromium" = Chromium's own (new) headless mode, the same browser a person runs; no stealth patches are applied.
+CHANNEL = os.environ.get("BROWSER_CHANNEL", "chromium")
 
 log = logging.getLogger("agos.browser")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -52,7 +54,7 @@ app = FastAPI(title="AGOS Browser Worker", docs_url=None, redoc_url=None, openap
 STATE: dict = {"pw": None, "browser": None, "sem": None, "started": time.time(),
                "stats": {"requests": 0, "ok": 0, "failed": 0, "needs_human": 0, "blocked_subrequests": 0}}
 
-from safety import detect_gate, host_is_public, url_is_allowed, verify_signature  # noqa: E402
+from safety import detect_gate, host_is_public, soft_block, url_is_allowed, verify_signature  # noqa: E402
 
 # ------------------------------------------------------------------ lifecycle
 @app.on_event("startup")
@@ -60,7 +62,7 @@ async def _startup():
     STATE["sem"] = asyncio.Semaphore(MAX_CONCURRENCY)
     STATE["pw"] = await async_playwright().start()
     STATE["browser"] = await STATE["pw"].chromium.launch(
-        headless=True,
+        channel=CHANNEL or None, headless=True,
         args=["--disable-dev-shm-usage", "--disable-extensions", "--disable-background-networking",
               "--disable-sync", "--no-first-run", "--disable-features=Translate,MediaRouter"])
     log.info("browser ready: chromium %s, concurrency %s", STATE["browser"].version, MAX_CONCURRENCY)
@@ -79,7 +81,8 @@ async def _ensure_browser():
     b = STATE.get("browser")
     if b is None or not b.is_connected():
         log.warning("browser disconnected; relaunching")
-        STATE["browser"] = await STATE["pw"].chromium.launch(headless=True, args=["--disable-dev-shm-usage"])
+        STATE["browser"] = await STATE["pw"].chromium.launch(channel=CHANNEL or None, headless=True,
+                                                              args=["--disable-dev-shm-usage"])
     return STATE["browser"]
 
 
@@ -210,6 +213,9 @@ async def _render(url: str, action: str, wait_s: float) -> dict:
             shot = await _shot(page) if action == "screenshot_text" else None
             return _fail(final_url, f"{gate}_required", status=status, needs_human=gate, notes=notes,
                          title=title, read_at=read_at, screenshot_jpeg_b64=shot)
+        if soft_block(title, text):
+            return _fail(final_url, "blocked_by_site", status=status, notes=notes + ["site error/block page"],
+                         title=title, read_at=read_at)
         if status and status >= 400:
             return _fail(final_url, f"http_{status}", status=status, notes=notes, title=title, read_at=read_at,
                          text=text[:4000])
@@ -225,6 +231,8 @@ async def _render(url: str, action: str, wait_s: float) -> dict:
     except PWError as e:
         msg = str(e).split("\n")[0][:200]
         kind = "timeout" if "Timeout" in msg else ("network_error" if "net::" in msg else "browser_error")
+        if "ERR_HTTP2_PROTOCOL_ERROR" in msg or "ERR_CONNECTION_RESET" in msg:
+            kind = "blocked_by_site"  # the site's edge refuses automated clients; reported, not worked around
         return _fail(url, kind, status=status, notes=notes + [msg])
     finally:
         await ctx.close()
