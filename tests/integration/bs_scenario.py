@@ -145,6 +145,17 @@ def full_scenario(monkeypatch, tmp_path, t: T, caplog) -> dict:  # noqa: C901 - 
     assert third, "third-party requests were expected"
     assert all(e["cookie"] == "" and e["referer"] == "" and e["origin"] == "" for e in third), third
     assert not [e for e in log if e["method"] == "POST"], "a write (POST) left the session context"
+    # third-party redirects are followed hop by hop by the worker: another third party gets no Referer/Origin,
+    # an internal address is never requested, and a hop back into the session's domain is refused (no cookie)
+    t.reset()
+    res = run(bs.use(sid, t.url("shop.test", "/tp-bounce"), run_id="run-e2e"))
+    assert res.ok, res.failure
+    time.sleep(0.5)
+    log = t.log()
+    tp = [e for e in log if e["host"] in ("cdn.test", "tracker.test")]
+    assert {e["path"] for e in tp} >= {"/bounce-ok", "/bounce-internal", "/bounce-home", "/final"}, tp
+    assert all(e["cookie"] == "" and e["referer"] == "" and e["origin"] == "" for e in tp), tp
+    assert not [e for e in log if e["path"] in ("/secret-bounce", "/bounced")], log
     checks["session_used_read_only_same_domain"] = True
 
     # 4. cross-domain redirect: dropped, and the other site never sees the cookie

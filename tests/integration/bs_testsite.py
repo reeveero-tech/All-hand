@@ -111,6 +111,14 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, _page("Sub", "<p>" + "A page with an internal image. " * 5 + "</p>"
                                              f"<img src='{internal}/ping'>"
                                              f"<script>fetch('{internal}/ping2').catch(()=>{{}})</script>"))
+            if path == "/tp-bounce":  # third parties that redirect: to another third party, to internal, back home
+                return self._send(200, _page("Bounce", "<p>" + "A page whose trackers redirect. " * 5 + "</p><script>"
+                                             f"fetch('http://tracker.test:{port}/bounce-ok').catch(()=>{{}});"
+                                             f"fetch('http://tracker.test:{port}/bounce-internal').catch(()=>{{}});"
+                                             f"fetch('http://tracker.test:{port}/bounce-home').catch(()=>{{}});"
+                                             "</script>"))
+            if path == "/bounced":
+                return self._send(200, b"bounced")
             if path == "/buy-form":
                 return self._send(200, _page("Buy", "<p>" + "Checkout page text. " * 5 + "</p>"
                                              "<form id='f' method='post' action='/buy'><input name='q' value='1'></form>"
@@ -121,6 +129,11 @@ class H(BaseHTTPRequestHandler):
                                                  ("Location", f"http://shop.test:{port}/account")])
         if host == "evil.test":
             return self._send(200, _page("Evil", "<p>" + "This is another site entirely. " * 5 + "</p>"))
+        if host == "tracker.test" and path.startswith("/bounce-"):
+            internal = getattr(self.server, "internal_url", f"http://127.0.0.1:{port}")
+            to = {"/bounce-ok": f"http://cdn.test:{port}/final", "/bounce-internal": f"{internal}/secret-bounce",
+                  "/bounce-home": f"http://shop.test:{port}/bounced"}[path]
+            return self._send(302, b"", headers=[("Location", to)])
         if host in ("cdn.test", "tracker.test"):
             return self._send(200, b"GIF89a", "image/gif")
         return self._send(200, _page("Internal", "<p>INTERNAL-ONLY-CONTENT " * 5 + "</p>"))  # 127.0.0.1 etc.

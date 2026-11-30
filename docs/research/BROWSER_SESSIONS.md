@@ -46,7 +46,8 @@
   - **GET/HEAD فقط**؛ أي POST/PUT/PATCH/DELETE (نماذج، fetch، beacons) يُلغى ويُعدّ `blocked_writes`. لا نقر ولا ملء نماذج (الإجراءات المسموحة `render`/`screenshot_text` فقط). لا شراء ولا نشر.
   - تنقّل الإطار الرئيسي إلى نطاق خارج الجلسة يُلغى.
   - إعادة توجيه لنطاق آخر ⇒ `session_cross_domain_redirect` بلا أي محتوى، والجلسة لا تُرسل هناك.
-  - الطلبات الفرعية لطرف ثالث (CDN، متتبّع): تُرسل بـ `Referer`/`Origin` فارغين حتى لا يتسرب رابط الصفحة الخاصة.
+  - الطلبات الفرعية لطرف ثالث (CDN، متتبّع): لا تُمرَّر عبر `route.continue_` بل يعيد العامل إرسالها بعميل HTTP الخاص بـ Playwright (`route.fetch`) بمجموعة ترويسات صريحة **بلا `Referer` ولا `Origin` ولا `Cookie`**، ثم يُسلَّم الرد للصفحة. السبب: تعديل الترويسة في `continue_` غير موثوق؛ مع Playwright 1.65 (Chromium 159) يعيد Chromium إضافة `Referer`/`Origin` بعد الاعتراض حتى لو أُفرغت (اكتُشف في اختبار المنسّق، وأُعيد إنتاجه، والاختبار يفشل بالسلوك القديم وينجح بالجديد على 1.49.1 و1.65.2).
+  - إعادة توجيه الطرف الثالث يتبعها العامل بنفسه قفزة قفزة (حد 5): كل قفزة يجب أن تكون عنوانًا عامًا (قواعد SSRF)، و**لا تعود إلى نطاق الجلسة** (لأن `route.fetch` يرفق كوكيز الجلسة دون اعتبار SameSite). السبب: Chromium يتبع 3xx المُسلَّم للصفحة دون استدعاء معالج الاعتراض (قِيس: الطلب الداخلي وصل فعلًا قبل هذا الإصلاح). اختبار `/tp-bounce` يثبت: طرف ثالث ← طرف ثالث آخر بلا Referer/Origin، طرف ثالث ← عنوان داخلي لا يُطلب أبدًا، طرف ثالث ← نطاق الجلسة يُرفض.
 - كل استخدام/رفض يُسجَّل (`used`, `refused:<reason>`) مع معرف الطلب والتشغيل، ويزيد العداد وآخر استخدام.
 - الجلسة المنتهية تُرفض في التطبيق والعامل (العامل يتحقق من `expires` الموقّع ضمن الطلب).
 
@@ -58,7 +59,7 @@
 ### SSRF
 - قواعد `safety.py` الحالية تبقى كما هي (لا عناوين خاصة/loopback/metadata، فحص DNS لكل طلب فرعي). الاختبارات تؤكد رفض `127.0.0.1` و`169.254.169.254` والعناوين الداخلية في الدخول والقراءة والإعادة.
 - منفذ الاختبار `BROWSER_TEST_ALLOW_HOSTS` يقبل أسماء `*.test` فقط (RFC 6761، لا تُحل في DNS العام). **لا يُضبط أبدًا في الإنتاج**؛ `/health` في العامل يظهر `test_allow_hosts` للتحقق.
-- **حدّ معروف (سابق لهذه الميزة، مقاس):** `route()` في Playwright لا يرى قفزات إعادة التوجيه في الإطار الرئيسي، فإعادة توجيه من موقع عام إلى عنوان داخلي تُطلب فعلًا (GET أعمى بلا كوكيز الجلسة) قبل أن تُرفض الصفحة (`unsafe_redirect`) ولا يُعاد محتواها. الاختبار يسجّل ذلك كملاحظة `note_internal_redirect_hop_not_requested = False`. العلاج الموصى به على مستوى الشبكة (قرار إنتاج): جدار egress (`DOCKER-USER` iptables يمنع RFC1918 من حاوية المتصفح) أو وكيل أمامي مُرشِّح (`--proxy-server`). شبكة `agos_browser_net` المنفصلة تقلل الأثر حاليًا (العامل لا يحل أسماء db/rest/gateway).
+- **حدّ معروف (سابق لهذه الميزة، مقاس):** `route()` في Playwright لا يرى قفزات إعادة التوجيه في الإطار الرئيسي (ولا قفزات الطلبات الفرعية خارج وضع الجلسة)، فإعادة توجيه من موقع عام إلى عنوان داخلي تُطلب فعلًا (GET أعمى بلا كوكيز الجلسة) قبل أن تُرفض الصفحة (`unsafe_redirect`) ولا يُعاد محتواها. الاختبار يسجّل ذلك كملاحظة `note_internal_redirect_hop_not_requested = False`. العلاج الموصى به على مستوى الشبكة (قرار إنتاج): جدار egress (`DOCKER-USER` iptables يمنع RFC1918 من حاوية المتصفح) أو وكيل أمامي مُرشِّح (`--proxy-server`). شبكة `agos_browser_net` المنفصلة تقلل الأثر حاليًا (العامل لا يحل أسماء db/rest/gateway).
 
 ### حدود التشغيل
 - حد أقصى 2 جلسات دخول حيّة (`BROWSER_MAX_LOGINS`)، تُغلق بعد 10 دقائق خمول (`BROWSER_LOGIN_IDLE_S`) أو 30 دقيقة كحد أقصى (`BROWSER_LOGIN_MAX_S`).
@@ -85,7 +86,7 @@
 | الملف | ماذا يختبر | النتيجة |
 |---|---|---|
 | `tests/test_browser_sessions.py` (21) | التشفير و AAD، عدم إعادة الكوكيز، ربط eTLD+1، الانتهاء، الإلغاء، مسار الموافقة، التدقيق، منفذ `*.test`، تطابق `domains.py` | ناجح |
-| `tests/integration/test_browser_sessions_live.py` (2) | عامل حقيقي (uvicorn + Chromium) + موقع اختبار متعدد النطاقات بنموذج دخول (shop.test, sso.test, evil.test, cdn.test, tracker.test) | ناجح (~20 ث) |
+| `tests/integration/test_browser_sessions_live.py` (2؛ يعمل مع Playwright 1.49.1 المثبّت في الصورة و1.65.2؛ `bs_dns_shim.js` يحل `*.test` داخل مشغّل Playwright للاختبار فقط) | عامل حقيقي (uvicorn + Chromium) + موقع اختبار متعدد النطاقات بنموذج دخول (shop.test, sso.test, evil.test, cdn.test, tracker.test) | ناجح (~20 ث) |
 | `tests/integration/test_browser_sessions_docker.py` (2، اختياري `AGOS_DOCKER_E2E=1`) | صورة `browser_worker/Dockerfile` الحقيقية مبنية محليًا ومُشغّلة، نفس السيناريو + رفض الطلبات غير الموقّعة | ناجح (~20 ث) |
 
 فحوص السيناريو الكامل (`bs_scenario.py`): `owner_login_saved_encrypted`, `no_cookie_or_keystroke_exposure`, `session_used_read_only_same_domain`, `cross_domain_redirect_dropped`, `cross_domain_refused`, `form_submission_blocked`, `ssrf_protections_hold`, `expired_refused_by_worker`, `expired_refused_by_app`, `revoke_kills_live_use` (قراءة بطيئة جارية تُقطع لحظة الإلغاء، وأي قراءة لاحقة تُرفض)، `approval_tier_end_to_end`. كلها `True` في التشغيلين المحلي والحاوية.

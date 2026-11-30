@@ -41,7 +41,10 @@ def live(tmp_path_factory):
     wport = _free_port()
     logf = tmp_path_factory.mktemp("w") / "worker.log"
     env = {**os.environ, "BROWSER_WORKER_SECRET": SECRET, "PYTHONUNBUFFERED": "1",
-           "BROWSER_TEST_ALLOW_HOSTS": "shop.test,sso.test,evil.test,cdn.test,tracker.test"}
+           "BROWSER_TEST_ALLOW_HOSTS": "shop.test,sso.test,evil.test,cdn.test,tracker.test",
+           # the Playwright driver (Node) resolves *.test too, for third-party route.fetch() of session pages
+           "NODE_OPTIONS": (os.environ.get("NODE_OPTIONS", "") + " --require "
+                            + os.path.abspath(os.path.join(os.path.dirname(__file__), "bs_dns_shim.js"))).strip()}
     with open(logf, "wb") as out:
         proc = subprocess.Popen([sys.executable, "-c", LAUNCH, str(wport)], cwd=os.path.join(ROOT, "browser_worker"),
                                 env=env, stdout=out, stderr=subprocess.STDOUT)

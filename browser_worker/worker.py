@@ -29,7 +29,7 @@ import logging
 import os
 import time
 from datetime import datetime, timezone
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -152,6 +152,11 @@ async def render(request: Request):
     return res
 
 
+# headers never forwarded to a third party from a session page (cookies there are filtered out anyway)
+THIRD_PARTY_DROP = frozenset({"referer", "origin", "cookie", "host", "content-length"})
+THIRD_PARTY_MAX_HOPS = 5
+
+
 async def _render(url: str, action: str, wait_s: float, session: dict | None = None) -> dict:
     browser = await _ensure_browser()
     sid = str(session["id"]) if session else ""
@@ -186,16 +191,40 @@ async def _render(url: str, action: str, wait_s: float, session: dict | None = N
                 flags["cross_domain"] = True  # the logged-in tab never leaves the session's domains
                 sessions.STATS["blocked_cross_domain"] += 1
                 return await route.abort("blockedbyclient")
-            if not same:  # third-party sub-request: the browser sends it no session cookie; drop the referrer too
-                # (omitting the header is not enough: Chromium adds Referer after interception; an empty value wins)
-                hdrs = {k: v for k, v in r.headers.items() if k.lower() not in ("referer", "origin")}
-                hdrs.update({"referer": "", "origin": ""})
+            if not same:  # third-party sub-request: no session cookie, no Referer/Origin pointing at the private page
                 if not want_images and r.resource_type in ("image", "media", "font"):
                     return await route.abort()
-                return await route.continue_(headers=hdrs)
+                return await _third_party(route)
         if not want_images and r.resource_type in ("image", "media", "font"):
             return await route.abort()
         return await route.continue_()
+
+    async def _third_party(route):
+        # route.continue_(headers=...) cannot remove Referer/Origin reliably: depending on the Chromium build, an
+        # emptied or omitted header is re-added after interception (seen with Playwright 1.65). So the request is
+        # re-issued by Playwright's own HTTP client with an explicit header set and the response handed to the page.
+        # max_redirects=0: a 3xx goes back to the page, so the next hop passes through this guard (SSRF + domain).
+        # Redirects are followed here, hop by hop, because Chromium follows a fulfilled 3xx without calling the
+        # route handler again: each hop must be a public address and must not lead back into the session's
+        # domains (route.fetch would attach the session cookies regardless of SameSite).
+        r = route.request
+        hdrs = {k: v for k, v in (await r.all_headers()).items()
+                if k.lower() not in THIRD_PARTY_DROP and not k.startswith(":")}
+        target = r.url
+        try:
+            for _hop in range(THIRD_PARTY_MAX_HOPS + 1):
+                resp = await route.fetch(url=target, headers=hdrs, max_redirects=0, timeout=15_000)
+                loc = resp.headers.get("location") if 300 <= resp.status < 400 else None
+                if not loc:
+                    return await route.fulfill(response=resp)
+                target = urljoin(target, loc)
+                if domains.url_allowed(target, allowed) or not await asyncio.to_thread(url_is_allowed, target):
+                    blocked["n"] += 1
+                    STATE["stats"]["blocked_subrequests"] += 1
+                    return await route.abort("blockedbyclient")
+        except Exception:  # noqa: BLE001 - a failed third-party asset must not fail the page
+            return await route.abort()
+        return await route.abort()  # too many hops
 
     await ctx.route("**/*", guard)
     page = await ctx.new_page()

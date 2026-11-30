@@ -186,11 +186,19 @@ async def login_frame(request: Request):
     page = _page(L)
     if page is None:
         return _err("page_closed")
-    try:
-        shot = await page.screenshot(type="jpeg", quality=55, full_page=False, timeout=8000)
-        title = await page.title()
-    except PWError:
-        return _err("frame_failed")
+    shot = title = None
+    for attempt in range(3):  # a frame requested mid-navigation can fail transiently ("context was destroyed")
+        try:
+            shot = await page.screenshot(type="jpeg", quality=55, full_page=False, timeout=8000)
+            title = await page.title()
+            break
+        except PWError:
+            if attempt == 2 or page.is_closed():
+                return _err("frame_failed")
+            try:
+                await page.wait_for_load_state("domcontentloaded", timeout=3000)
+            except PWError:
+                await asyncio.sleep(0.3)
     p = urlparse(page.url)
     return {"ok": True, "jpeg_b64": base64.b64encode(shot).decode(), "title": title[:200],
             "url": f"{p.scheme}://{p.hostname or ''}{p.path or ''}"[:300],  # no query: it can carry tokens
