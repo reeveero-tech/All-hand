@@ -306,6 +306,12 @@ async def requests_approve(req_id: str, request: Request, x_admin_code: str | No
         from . import tool_registry
         if tool_registry.tier_of(r["payload"].get("tool", "")) == "forbidden":
             raise HTTPException(409, "هذه الأداة محظورة الآن؛ ارفض الطلب أو غيّر صلاحيتها أولًا.")
+    if r["kind"] == "whatsapp.send":  # window/paid/caps re-checked before the claim; blocked stays pending
+        from . import whatsapp
+        try:
+            whatsapp.precheck(r["payload"])
+        except whatsapp.WhatsAppError as e:
+            raise HTTPException(409, whatsapp.ERR_AR.get(str(e), str(e))) from e
     r = _appr(approvals.claim, req_id, actor)
     try:
         if r["kind"] == "mail.send":
@@ -316,6 +322,12 @@ async def requests_approve(req_id: str, request: Request, x_admin_code: str | No
             ok, out = await tool_registry.execute_approved(r)
             if not ok:  # recorded as failed by the handler below
                 raise HTTPException(502, out.get("error") or "تعذّر التنفيذ.")
+        elif r["kind"] == "whatsapp.send":
+            from . import whatsapp
+            try:
+                out = await whatsapp.execute(r)
+            except whatsapp.WhatsAppError as e:
+                raise HTTPException(502, whatsapp.ERR_AR.get(str(e), str(e))) from e
         else:  # pragma: no cover - KINDS is closed
             raise HTTPException(400, "نوع طلب غير مدعوم.")
     except HTTPException as e:

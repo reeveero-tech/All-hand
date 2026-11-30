@@ -58,7 +58,7 @@ $("#themeBtn").onclick = () => {
 };
 
 // ---------- settings ----------
-const fields = ["apiKey", "baseUrl", "model", "accessCode", "maxAgents", "memSpace"];
+const fields = ["apiKey", "baseUrl", "model", "accessCode", "maxAgents", "memSpace", "execToken"];
 function loadSettings() {
   let s = {};
   try { s = JSON.parse(store.get("ah_settings", "{}")) || {}; } catch { s = {}; }
@@ -248,7 +248,8 @@ async function startRun(resumeFrom = null, followUpOf = null, followGoal = null)
     scenario: $("#scenario").checked, approve_plan: $("#approvePlan").checked && !resumeFrom && !followUpOf, resume_from: resumeFrom, follow_up_of: followUpOf};
   $("#runBtn").disabled = true;
   try {
-    const {id} = await api("/api/runs", {method: "POST", body: JSON.stringify(body)});
+    // an owner-issued code-execution token (only used when the server enables guarded code execution)
+    const {id} = await api("/api/runs", {method: "POST", body: JSON.stringify(body), headers: s.execToken ? {"X-Exec-Token": s.execToken} : {}});
     if (!followUpOf && !resumeFrom) store.set("ah_draft", "");
     toast(resumeFrom ? "يُستكمل العمل من حيث توقف" : followUpOf ? "بدأت المتابعة على نتيجة المهمة السابقة" : "بدأ الفريق العمل");
     openRun(id);
@@ -755,7 +756,7 @@ async function adminLoad() {
     const sel = $("#secretName");
     sel.innerHTML = Object.keys(s.known).filter((n) => n !== "GOOGLE_REFRESH_TOKEN")
       .map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
-    await Promise.all([loadSecrets(), loadGoogle(), loadRequests(), loadTools()]);
+    await Promise.all([loadSecrets(), loadGoogle(), loadRequests(), loadTools(), loadWhatsApp()]);
   } catch (e) {
     adminShow(false);
     if (e.status === 401 || e.status === 429) { try { sessionStorage.removeItem(ADMIN_KEY); } catch { /* */ } }
@@ -799,11 +800,14 @@ function reqItem(r, actions) {
     ${r.kind === "tool.call" ? `<dl class="small"><dt>الأداة</dt><dd dir="ltr"><code>${esc(p.tool)}</code></dd>
       <dt>الأثر</dt><dd>${esc(SIDE_AR[p.side_effect] || p.side_effect || "")}</dd></dl>
       <pre class="req-body" dir="ltr">${esc(JSON.stringify(p.args, null, 2))}</pre>` : ""}
+    ${r.kind === "whatsapp.send" ? `<dl class="small"><dt>إلى</dt><dd dir="ltr">+${esc(p.to)}</dd><dt>التكلفة</dt><dd>${esc((p.cost || {}).label_ar || "")}</dd>
+      ${p.type === "template" ? `<dt>القالب</dt><dd dir="ltr">${esc(p.template)} (${esc(p.language)})</dd>` : ""}</dl>
+      ${p.type === "text" ? `<pre class="req-body" dir="auto">${esc(p.text)}</pre>` : ""}` : ""}
     ${res ? `<p class="small muted">${res}</p>` : ""}
     ${actions ? `<div class="actions"><button type="button" class="sm" data-approve="${esc(r.id)}" data-kind="${esc(r.kind)}">${r.kind === "tool.call" ? "موافقة وتشغيل" : "موافقة وإرسال"}</button>
       <button type="button" class="ghost sm danger" data-reject="${esc(r.id)}">رفض</button></div>` : ""}</li>`;
 }
-const KIND_AR = {"mail.send": "إرسال بريد", "tool.call": "تشغيل أداة"};
+const KIND_AR = {"mail.send": "إرسال بريد", "tool.call": "تشغيل أداة", "whatsapp.send": "رسالة واتساب"};
 const SIDE_AR = {read: "قراءة", compute: "حساب", write_external: "كتابة خارجية", money: "مال", message: "مراسلة"};
 const TIER_AR = {auto: "تلقائي", approval: "بموافقة المالك", forbidden: "محظور"};
 async function loadRequests() {
@@ -836,6 +840,32 @@ $("#reqList").addEventListener("click", async (e) => {
   } catch (err) { adminMsg(err.message, true); }
   await loadRequests();
 });
+async function loadWhatsApp() {
+  let s;
+  try { s = await adminApi("/api/admin/whatsapp"); }
+  catch (e) { $("#waState").textContent = e.message; return; }
+  const u = s.usage;
+  $("#waState").innerHTML = s.enabled
+    ? `مفعّل. أُرسل اليوم ${fmtN(u.sent_today)} من ${fmtN(u.daily_cap)} رسالة (المدفوعة ${fmtN(u.paid_today)} من ${fmtN(u.daily_paid_cap)}). رسائل الخدمة هذا الشهر: ${fmtN(u.service_this_month)} من حد مجاني 1000. الرسائل المدفوعة: ${s.allow_paid ? "مسموحة بموافقتك" : "محجوبة"}.`
+    : `غير مفعّل. عنوان Webhook: <code dir="ltr" class="copy">${esc(s.webhook_url)}</code> — احفظ في الأسرار بالأسفل: ${s.missing.map((n) => `<code dir="ltr">${esc(n)}</code>`).join(" ")}`;
+  $("#waRequest").disabled = $("#waRefresh").disabled = !s.enabled;
+  if (!s.enabled) { $("#waList").innerHTML = ""; return; }
+  const d = await adminApi("/api/admin/whatsapp/inbox?limit=30");
+  $("#waList").innerHTML = d.messages.length ? d.messages.map((m) => `<li><b dir="auto">${esc(m.name || "")} <span dir="ltr">+${esc(m.from)}</span></b>
+    <span class="muted small">${esc(fmtT(m.received))} · ${m.window.open ? `النافذة مفتوحة (${fmtN(Math.floor(m.window.seconds_left / 3600))} س)` : "النافذة مغلقة"}</span>
+    <span class="small" dir="auto">${esc(m.text || `[${m.type}]`)}</span>
+    ${m.window.open ? `<button type="button" class="ghost sm wa-reply" data-wa-to="${esc(m.from)}">رد</button>` : ""}</li>`).join("")
+    : `<li class="muted small">لا رسائل واردة بعد.</li>`;
+}
+$("#waRefresh").onclick = loadWhatsApp;
+$("#waList").addEventListener("click", (e) => { const t = e.target.dataset?.waTo; if (t) { $("#waTo").value = t; $("#waText").focus(); } });
+$("#waRequest").onclick = async () => {
+  const to = $("#waTo").value.trim(), text = $("#waText").value.trim();
+  if (!to || !text) return adminMsg("أدخل الرقم والنص.", true);
+  try { const r = await adminApi("/api/admin/whatsapp/request", {method: "POST", body: JSON.stringify({to, text})});
+    $("#waText").value = ""; adminMsg(`سُجّل الطلب ${r.request.id} بانتظار موافقتك في «طلبات AGOS». لم يُرسل شيء بعد.`); await loadRequests();
+  } catch (e) { adminMsg(e.message, true); }
+};
 $("#adminLogin").onclick = () => {
   const v = $("#adminCode").value.trim(); if (!v) return;
   try { sessionStorage.setItem(ADMIN_KEY, v); } catch { /* */ }
