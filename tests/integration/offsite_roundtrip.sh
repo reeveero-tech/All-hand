@@ -4,7 +4,7 @@
 #   -> list -> download -> checksum -> decrypt -> pg_restore into a throwaway pgvector DB -> row counts must match.
 # Failure cases: wrong key, truncated object, network failure + recovery, retention pruning.
 #
-# Run:  bash tests/integration/offsite_roundtrip.sh        (DOCKER="sudo docker" if needed)
+# Run:  sudo bash tests/integration/offsite_roundtrip.sh   (backup files are root-owned, mode 600, like production)
 # Uses host networking (works where the docker bridge is unavailable) on ports 55432, 55433, 59000, 52222.
 set -euo pipefail
 DOCKER="${DOCKER:-docker}"
