@@ -70,6 +70,8 @@ async def shutdown_runs(wait: float = 10):
 
 app = FastAPI(title="All-hand", version="3.1.0", lifespan=lifespan)
 app.include_router(admin_api.router)  # owner API: vault, Google account, AGOS Mail (app/admin.py)
+from . import tool_admin  # noqa: E402
+app.include_router(tool_admin.router)  # owner API: tool tiers and MCP servers (app/tool_admin.py)
 RUNS: "OrderedDict[str, Run]" = OrderedDict()
 TASKS: dict[str, asyncio.Task] = {}
 STARTED = time.time()
