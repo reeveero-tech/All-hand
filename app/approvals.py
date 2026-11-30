@@ -21,7 +21,7 @@ import threading
 import time
 
 RUN_ID: contextvars.ContextVar[str] = contextvars.ContextVar("approvals_run_id", default="")
-KINDS = {"mail.send": "إرسال بريد", "browser.session_read": "قراءة بجلسة متصفح مصرّح بها"}
+KINDS = {"mail.send": "إرسال بريد", "browser.session_read": "قراءة بجلسة متصفح مصرّح بها", "whatsapp.send": "رسالة واتساب"}
 MAX_PENDING, MAX_PER_RUN, KEEP = 50, 3, 500
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,190}\.[A-Za-z]{2,24}$")
 _LOCK = threading.Lock()
@@ -89,6 +89,10 @@ def create(kind: str, title: str, payload: dict, run_id: str = "", source: str =
     elif kind == "browser.session_read":  # read-only use of an owner-authorized session (app/browser_sessions.py)
         from . import browser_sessions
         payload = browser_sessions.validate_request(payload)
+    elif kind == "whatsapp.send":  # cost guard runs before anything is queued (app/whatsapp.py)
+        from . import whatsapp
+        payload = whatsapp.validate_request(payload)
+        title = whatsapp.request_title(payload)
     with _LOCK:
         d = _load()
         pending = [r for r in d["requests"] if r["status"] == "pending"]

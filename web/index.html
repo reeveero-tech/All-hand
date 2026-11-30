@@ -128,6 +128,7 @@
       <label data-for="byok platform">النموذج (اختياري)<input id="model" placeholder="openai/gpt-4o-mini" dir="ltr"></label>
       <label data-for="platform">رمز الوصول<input id="accessCode" type="password" autocomplete="off"></label>
       <label>أقصى عدد وكلاء لكل مهمة<input id="maxAgents" type="number" min="1" max="500" placeholder="تلقائي"></label>
+      <label>رمز تشغيل الكود <small class="muted">(اختياري، يصدره مالك AGOS)</small><input id="execToken" type="password" placeholder="agx_..." autocomplete="off" dir="ltr"></label>
     </div>
     <h3>الذاكرة</h3>
     <label class="switch"><input type="checkbox" id="memOn" checked><span></span> استخدم الذاكرة: يتذكر المنسق ما عرفه عنك وعن مشاريعك</label>
@@ -189,6 +190,16 @@
           <ul id="bsList" class="secrets"></ul>
           <details><summary class="small">سجل استخدام الجلسات</summary><ul id="bsAudit" class="small muted"></ul></details>
         </section>
+        <h4>WhatsApp</h4>
+        <div id="waState" class="small"></div>
+        <p class="muted small">الواجهة الرسمية WhatsApp Cloud API فقط. الرد الحر مسموح داخل نافذة 24 ساعة من آخر رسالة للعميل، وكل إرسال يمر عبر «طلبات AGOS» بموافقتك. رسائل القوالب مدفوعة ومحجوبة ما لم تحفظ <code dir="ltr">WHATSAPP_ALLOW_PAID</code> بالقيمة 1.</p>
+        <div class="actions"><button id="waRefresh" type="button" class="ghost sm">تحديث واتساب</button></div>
+        <ul id="waList" class="mail"></ul>
+        <div class="grid">
+          <label>إلى (رقم دولي)<input id="waTo" type="text" inputmode="numeric" dir="ltr" placeholder="9665XXXXXXXX"></label>
+          <label>نص الرد<textarea id="waText" rows="2" dir="auto" maxlength="4096"></textarea></label>
+        </div>
+        <div class="actions"><button id="waRequest" type="button" class="sm">إنشاء طلب رد (يحتاج موافقتك)</button></div>
         <h4>الأسرار المحفوظة</h4>
         <p class="muted small">القيم مشفّرة على الخادم ولا تُعرض أبدًا، يظهر فقط بصمتها للتحقق.</p>
         <ul id="secretList" class="secrets"></ul>
