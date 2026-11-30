@@ -307,6 +307,9 @@ async def requests_approve(req_id: str, request: Request, x_admin_code: str | No
         if r["kind"] == "mail.send":
             p = r["payload"]
             out = await gmail_send(p["to"], p["subject"], p["body"], {"X-AGOS-Request": r["id"]})
+        elif r["kind"] == "browser.session_read":  # one read-only render with the owner's authorized session
+            from . import browser_sessions
+            out = await browser_sessions.execute_request(r, actor)
         else:  # pragma: no cover - KINDS is closed
             raise HTTPException(400, "نوع طلب غير مدعوم.")
     except HTTPException as e:

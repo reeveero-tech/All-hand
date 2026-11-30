@@ -21,7 +21,7 @@ import threading
 import time
 
 RUN_ID: contextvars.ContextVar[str] = contextvars.ContextVar("approvals_run_id", default="")
-KINDS = {"mail.send": "إرسال بريد"}
+KINDS = {"mail.send": "إرسال بريد", "browser.session_read": "قراءة بجلسة متصفح مصرّح بها"}
 MAX_PENDING, MAX_PER_RUN, KEEP = 50, 3, 500
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,190}\.[A-Za-z]{2,24}$")
 _LOCK = threading.Lock()
@@ -86,6 +86,9 @@ def create(kind: str, title: str, payload: dict, run_id: str = "", source: str =
         raise ApprovalError("bad_kind")
     if kind == "mail.send":
         payload = validate_mail(payload)
+    elif kind == "browser.session_read":  # read-only use of an owner-authorized session (app/browser_sessions.py)
+        from . import browser_sessions
+        payload = browser_sessions.validate_request(payload)
     with _LOCK:
         d = _load()
         pending = [r for r in d["requests"] if r["status"] == "pending"]
@@ -166,7 +169,9 @@ def status() -> dict:
 
 ERR_AR = {"bad_recipient": "عنوان المستلم غير صالح", "missing_subject_or_body": "الموضوع أو النص فارغ",
           "body_too_long": "النص أطول من 20 ألف حرف", "queue_full": "قائمة الطلبات ممتلئة (50 طلبًا بانتظار المالك)",
-          "run_limit": "بلغت هذه المهمة حد 3 طلبات بانتظار الموافقة", "store_unreadable": "تعذّرت قراءة سجل الطلبات"}
+          "run_limit": "بلغت هذه المهمة حد 3 طلبات بانتظار الموافقة", "store_unreadable": "تعذّرت قراءة سجل الطلبات",
+          "no_session": "لا توجد جلسة متصفح مصرّح بها وسارية لهذا النطاق",
+          "domain_mismatch": "الرابط خارج نطاقات الجلسة المصرّح بها"}
 
 
 async def request_email(spec) -> str:
