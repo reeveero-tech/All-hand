@@ -19,3 +19,43 @@ jobs:
         run: docker run --rm all-hand python -c "from app import formats; a = formats.available(); print(a); assert all(a.values()); [formats.build(f, '# عنوان\n\n| أ | ب |\n|---|---|\n| 1 | 2 |', 't') for f in ('docx', 'xlsx', 'pptx', 'pdf', 'csv')]"
       - run: docker build -t agos-browser browser_worker
       - run: docker build -t agos-sandbox sandbox_worker
+  secrets:
+    # The repository is public: any secret that lands here is exposed at once.
+    # Scan the commits this push/PR adds, and the whole current tree.
+    # gitleaks is MIT-licensed; the binary is pinned and checksum-verified.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: install gitleaks 8.28.0
+        run: |
+          curl -sSfL -o gl.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz
+          echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  gl.tgz" | sha256sum -c -
+          tar xzf gl.tgz gitleaks && sudo mv gitleaks /usr/local/bin/ && rm gl.tgz
+      - name: self-test (a throwaway repo with a fake token must fail, a clean one must pass)
+        run: |
+          set -u
+          T="$RUNNER_TEMP/gl-selftest"; mkdir -p "$T" && cd "$T" && git init -q
+          git -c user.email=ci@example.invalid -c user.name=ci commit -q --allow-empty -m base
+          echo 'x = 1' > clean.py && git add clean.py && git -c user.email=ci@example.invalid -c user.name=ci commit -q -m clean
+          gitleaks git --no-banner --redact --exit-code 1 --log-opts="HEAD~1..HEAD" . || { echo "clean commit was flagged"; exit 1; }
+          FAKE="ghp_$(head -c 512 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 36)"
+          printf 'GITHUB_TOKEN = "%s"\n' "$FAKE" > leak.py && git add leak.py && git -c user.email=ci@example.invalid -c user.name=ci commit -q -m leak
+          if gitleaks git --no-banner --redact --exit-code 1 --log-opts="HEAD~1..HEAD" .; then echo "fake token was NOT detected"; exit 1; fi
+          if gitleaks dir --no-banner --redact --exit-code 1 .; then echo "fake token was NOT detected in tree"; exit 1; fi
+          echo "self-test ok: clean passes, fake token fails"
+      - name: scan new commits
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ -n "$PR_BASE" ]; then RANGE="$PR_BASE..$PR_HEAD"
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then RANGE="$BEFORE..$SHA"
+          else RANGE="-1 $SHA"; fi
+          echo "range: $RANGE"
+          gitleaks git --no-banner --redact --exit-code 1 --log-opts="$RANGE" .
+      - name: scan current tree
+        run: gitleaks dir --no-banner --redact --exit-code 1 .
