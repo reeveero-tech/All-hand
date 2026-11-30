@@ -128,6 +128,7 @@
       <label data-for="byok platform">النموذج (اختياري)<input id="model" placeholder="openai/gpt-4o-mini" dir="ltr"></label>
       <label data-for="platform">رمز الوصول<input id="accessCode" type="password" autocomplete="off"></label>
       <label>أقصى عدد وكلاء لكل مهمة<input id="maxAgents" type="number" min="1" max="500" placeholder="تلقائي"></label>
+      <label>رمز تشغيل الكود <small class="muted">(اختياري، يصدره مالك AGOS)</small><input id="execToken" type="password" placeholder="agx_..." autocomplete="off" dir="ltr"></label>
     </div>
     <h3>الذاكرة</h3>
     <label class="switch"><input type="checkbox" id="memOn" checked><span></span> استخدم الذاكرة: يتذكر المنسق ما عرفه عنك وعن مشاريعك</label>
@@ -159,6 +160,64 @@
         <div class="actions"><button id="mailRefresh" type="button" class="ghost sm">تحديث الوارد</button>
           <button id="mailTest" type="button" class="ghost sm">رسالة اختبار إلى نفس الحساب</button></div>
         <ul id="mailList" class="mail"></ul>
+        <section id="bsSection" aria-labelledby="bsTitle">
+          <h4 id="bsTitle">جلسات المتصفح المصرّح بها</h4>
+          <p class="muted small">تسجّل الدخول بنفسك داخل متصفح AGOS، ثم تصرّح باستخدام هذه الجلسة لنطاق محدد. لا يرى AGOS كلمة مرورك ولا يحفظها، وأنت من يحل أي CAPTCHA أو رمز تحقق. الاستخدام قراءة فقط، وكل قراءة تحتاج موافقتك في «طلبات AGOS»، ويمكنك إلغاء الجلسة فورًا.</p>
+          <p id="bsState" class="small muted"></p>
+          <div id="bsStart">
+            <div class="grid">
+              <label>رابط صفحة الدخول<input id="bsUrl" type="url" dir="ltr" placeholder="https://example.com/login" autocomplete="off"></label>
+              <label>اسم الجلسة<input id="bsLabel" type="text" maxlength="80" autocomplete="off"></label>
+              <label>النطاقات المسموحة <small class="muted">(فارغ = نطاق الرابط)</small><input id="bsDomains" type="text" dir="ltr" placeholder="example.com" autocomplete="off"></label>
+              <label>الصلاحية بالأيام<input id="bsTtl" type="number" min="1" max="30" value="7"></label>
+            </div>
+            <div class="actions"><button id="bsLoginStart" type="button" class="sm">بدء تسجيل الدخول</button></div>
+          </div>
+          <div id="bsLive" class="bs-live hidden">
+            <p class="small"><span id="bsLiveUrl" dir="ltr" class="muted"></span></p>
+            <div id="bsScreen" class="bs-screen" tabindex="0" role="application" aria-label="العرض المباشر لصفحة الدخول: انقر ثم اكتب">
+              <img id="bsFrame" alt="العرض المباشر لصفحة الدخول">
+            </div>
+            <p class="muted small">انقر داخل الصورة ثم اكتب مباشرة؛ تُمرَّر النقرات والمفاتيح إلى الموقع ولا تُسجَّل. يمكنك اللصق أيضًا.</p>
+            <div class="actions">
+              <input id="bsGoto" type="url" dir="ltr" placeholder="https://..." autocomplete="off" aria-label="فتح رابط">
+              <button id="bsGoBtn" type="button" class="ghost sm">فتح</button>
+              <button id="bsBack" type="button" class="ghost sm">رجوع</button>
+              <button id="bsSave" type="button" class="sm">حفظ وتصريح</button>
+              <button id="bsCancel" type="button" class="ghost sm danger">إلغاء</button>
+            </div>
+          </div>
+          <ul id="bsList" class="secrets"></ul>
+          <details><summary class="small">سجل استخدام الجلسات</summary><ul id="bsAudit" class="small muted"></ul></details>
+        </section>
+        <h4 id="toolsTitle">الأدوات والصلاحيات</h4>
+        <p class="muted small">لكل أداة مستوى: «تلقائي» تعمل مباشرة، «بموافقة المالك» تُسجَّل طلبًا في «طلبات AGOS» ولا تعمل إلا بموافقتك، «محظور» لا تعمل أبدًا. أدوات المال والمراسلة لا تكون تلقائية أبدًا.</p>
+        <div class="actions"><button id="toolsRefresh" type="button" class="ghost sm">تحديث الأدوات</button></div>
+        <ul id="toolList" class="tools-list"></ul>
+        <h4>خوادم MCP</h4>
+        <p class="muted small">أدوات خوادم MCP تُسجَّل باسم <code dir="ltr">mcp:&lt;server&gt;.&lt;tool&gt;</code> وتحتاج موافقتك افتراضيًا. الترويسات السرية تُحفظ في الخزنة. خوادم stdio تعمل في بيئة التنفيذ المعزولة فقط (بلا شبكة ولا أسرار).</p>
+        <ul id="mcpList" class="mcp-list"></ul>
+        <div class="grid">
+          <label>الاسم<input id="mcpName" dir="ltr" placeholder="docs" autocomplete="off"></label>
+          <label>النقل<select id="mcpTransport" dir="ltr"><option value="http">http</option><option value="stdio">stdio</option></select></label>
+          <label id="mcpUrlWrap">الرابط<input id="mcpUrl" dir="ltr" placeholder="https://example.com/mcp" autocomplete="off"></label>
+          <label id="mcpCmdWrap" class="hidden">الأمر (وسيط في كل سطر)<textarea id="mcpCmd" dir="ltr" rows="2"></textarea></label>
+          <label id="mcpHdrWrap">ترويسة سرية (اختياري)<input id="mcpHdrName" dir="ltr" placeholder="Authorization" autocomplete="off"></label>
+          <label id="mcpHdrValWrap">قيمتها<input id="mcpHdrValue" type="password" dir="ltr" autocomplete="new-password"></label>
+          <label>الأدوار (مفصولة بفواصل)<input id="mcpRoles" dir="ltr" placeholder="researcher, analyst" autocomplete="off"></label>
+        </div>
+        <div class="actions"><button id="mcpAdd" type="button" class="sm">إضافة خادم</button></div>
+        <details><summary class="small">سجل الأدوات</summary><ul id="toolAudit" class="small muted"></ul></details>
+        <h4>WhatsApp</h4>
+        <div id="waState" class="small"></div>
+        <p class="muted small">الواجهة الرسمية WhatsApp Cloud API فقط. الرد الحر مسموح داخل نافذة 24 ساعة من آخر رسالة للعميل، وكل إرسال يمر عبر «طلبات AGOS» بموافقتك. رسائل القوالب مدفوعة ومحجوبة ما لم تحفظ <code dir="ltr">WHATSAPP_ALLOW_PAID</code> بالقيمة 1.</p>
+        <div class="actions"><button id="waRefresh" type="button" class="ghost sm">تحديث واتساب</button></div>
+        <ul id="waList" class="mail"></ul>
+        <div class="grid">
+          <label>إلى (رقم دولي)<input id="waTo" type="text" inputmode="numeric" dir="ltr" placeholder="9665XXXXXXXX"></label>
+          <label>نص الرد<textarea id="waText" rows="2" dir="auto" maxlength="4096"></textarea></label>
+        </div>
+        <div class="actions"><button id="waRequest" type="button" class="sm">إنشاء طلب رد (يحتاج موافقتك)</button></div>
         <h4>الأسرار المحفوظة</h4>
         <p class="muted small">القيم مشفّرة على الخادم ولا تُعرض أبدًا، يظهر فقط بصمتها للتحقق.</p>
         <ul id="secretList" class="secrets"></ul>

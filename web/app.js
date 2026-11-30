@@ -58,7 +58,7 @@ $("#themeBtn").onclick = () => {
 };
 
 // ---------- settings ----------
-const fields = ["apiKey", "baseUrl", "model", "accessCode", "maxAgents", "memSpace"];
+const fields = ["apiKey", "baseUrl", "model", "accessCode", "maxAgents", "memSpace", "execToken"];
 function loadSettings() {
   let s = {};
   try { s = JSON.parse(store.get("ah_settings", "{}")) || {}; } catch { s = {}; }
@@ -248,7 +248,8 @@ async function startRun(resumeFrom = null, followUpOf = null, followGoal = null)
     scenario: $("#scenario").checked, approve_plan: $("#approvePlan").checked && !resumeFrom && !followUpOf, resume_from: resumeFrom, follow_up_of: followUpOf};
   $("#runBtn").disabled = true;
   try {
-    const {id} = await api("/api/runs", {method: "POST", body: JSON.stringify(body)});
+    // an owner-issued code-execution token (only used when the server enables guarded code execution)
+    const {id} = await api("/api/runs", {method: "POST", body: JSON.stringify(body), headers: s.execToken ? {"X-Exec-Token": s.execToken} : {}});
     if (!followUpOf && !resumeFrom) store.set("ah_draft", "");
     toast(resumeFrom ? "يُستكمل العمل من حيث توقف" : followUpOf ? "بدأت المتابعة على نتيجة المهمة السابقة" : "بدأ الفريق العمل");
     openRun(id);
@@ -755,7 +756,7 @@ async function adminLoad() {
     const sel = $("#secretName");
     sel.innerHTML = Object.keys(s.known).filter((n) => n !== "GOOGLE_REFRESH_TOKEN")
       .map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
-    await Promise.all([loadSecrets(), loadGoogle(), loadRequests()]);
+    await Promise.all([loadSecrets(), loadGoogle(), loadRequests(), loadTools(), loadWhatsApp(), loadBrowserSessions()]);
   } catch (e) {
     adminShow(false);
     if (e.status === 401 || e.status === 429) { try { sessionStorage.removeItem(ADMIN_KEY); } catch { /* */ } }
@@ -790,16 +791,28 @@ async function loadGoogle() {
 const REQ_ST = {pending: "بانتظارك", approved: "قيد التنفيذ", done: "نُفّذ", failed: "فشل التنفيذ", rejected: "مرفوض"};
 function reqItem(r, actions) {
   const p = r.payload || {};
-  const res = r.result ? (r.status === "done" ? `أُرسل من ${esc(r.result.from || "")}` : esc(r.result.error || r.result.reason || "")) : "";
+  const res = r.result ? (r.status === "done" ? (r.kind === "browser.session_read" ? `قُرئت: ${esc(r.result.title || "")} (${fmtN(r.result.chars || 0)} حرفًا)`
+    : r.kind === "tool.call" ? `نُفّذت: ${esc(String(r.result.output || "").slice(0, 300))}`
+    : `أُرسل من ${esc(r.result.from || "")}`) : esc(r.result.error || r.result.reason || "")) : "";
   return `<li class="req ${esc(r.status)}"><div class="req-head"><b>${esc(KIND_AR[r.kind] || r.kind)}</b>
     <span class="muted small">${esc(REQ_ST[r.status] || r.status)} · ${esc(fmtT(r.created))}${r.run_id ? ` · المهمة <code dir="ltr">${esc(r.run_id)}</code>` : ""}</span></div>
     ${r.kind === "mail.send" ? `<dl class="small"><dt>إلى</dt><dd dir="ltr">${esc(p.to)}</dd><dt>الموضوع</dt><dd dir="auto">${esc(p.subject)}</dd></dl>
       <pre class="req-body" dir="auto">${esc(p.body)}</pre>` : ""}
+    ${r.kind === "browser.session_read" ? `<dl class="small"><dt>الجلسة</dt><dd dir="auto">${esc(p.label)}</dd><dt>الرابط</dt><dd dir="ltr">${esc(p.url)}</dd></dl>
+      <p class="small muted">قراءة فقط. عند الموافقة يُقرأ نص هذه الصفحة بجلستك ويُسلَّم للمهمة المذكورة.</p>` : ""}
+    ${r.kind === "tool.call" ? `<dl class="small"><dt>الأداة</dt><dd dir="ltr"><code>${esc(p.tool)}</code></dd>
+      <dt>الأثر</dt><dd>${esc(SIDE_AR[p.side_effect] || p.side_effect || "")}</dd></dl>
+      <pre class="req-body" dir="ltr">${esc(JSON.stringify(p.args, null, 2))}</pre>` : ""}
+    ${r.kind === "whatsapp.send" ? `<dl class="small"><dt>إلى</dt><dd dir="ltr">+${esc(p.to)}</dd><dt>التكلفة</dt><dd>${esc((p.cost || {}).label_ar || "")}</dd>
+      ${p.type === "template" ? `<dt>القالب</dt><dd dir="ltr">${esc(p.template)} (${esc(p.language)})</dd>` : ""}</dl>
+      ${p.type === "text" ? `<pre class="req-body" dir="auto">${esc(p.text)}</pre>` : ""}` : ""}
     ${res ? `<p class="small muted">${res}</p>` : ""}
-    ${actions ? `<div class="actions"><button type="button" class="sm" data-approve="${esc(r.id)}">موافقة وإرسال</button>
+    ${actions ? `<div class="actions"><button type="button" class="sm" data-approve="${esc(r.id)}" data-kind="${esc(r.kind)}">${r.kind === "browser.session_read" ? "موافقة وقراءة" : r.kind === "tool.call" ? "موافقة وتشغيل" : "موافقة وإرسال"}</button>
       <button type="button" class="ghost sm danger" data-reject="${esc(r.id)}">رفض</button></div>` : ""}</li>`;
 }
-const KIND_AR = {"mail.send": "إرسال بريد"};
+const KIND_AR = {"mail.send": "إرسال بريد", "tool.call": "تشغيل أداة", "browser.session_read": "قراءة بجلسة متصفح مصرّح بها", "whatsapp.send": "رسالة واتساب"};
+const SIDE_AR = {read: "قراءة", compute: "حساب", write_external: "كتابة خارجية", money: "مال", message: "مراسلة"};
+const TIER_AR = {auto: "تلقائي", approval: "بموافقة المالك", forbidden: "محظور"};
 async function loadRequests() {
   let d;
   try { d = await adminApi("/api/admin/requests"); }
@@ -817,9 +830,11 @@ $("#reqList").addEventListener("click", async (e) => {
   e.target.disabled = true;
   try {
     if (a) {
-      if (!confirm("إرسال هذه الرسالة كما هي من حساب AGOS؟")) { e.target.disabled = false; return; }
+      const isRead = e.target.dataset.kind === "browser.session_read";
+      const isTool = e.target.dataset.kind === "tool.call";
+      if (!confirm(isRead ? "قراءة هذه الصفحة بجلستك المصرّح بها وتسليم نصها للمهمة؟" : isTool ? "تشغيل هذه الأداة بهذه المدخلات تمامًا، مرة واحدة؟" : "إرسال هذه الرسالة كما هي من حساب AGOS؟")) { e.target.disabled = false; return; }
       const r = await adminApi(`/api/admin/requests/${encodeURIComponent(a)}/approve`, {method: "POST"});
-      adminMsg(`أُرسلت الرسالة إلى ${r.request.payload.to}.`);
+      adminMsg(isRead ? `قُرئت الصفحة (${fmtN(r.request.result.chars || 0)} حرفًا).` : isTool ? `نُفّذت الأداة ${r.request.payload.tool} مرة واحدة.` : `أُرسلت الرسالة إلى ${r.request.payload.to}.`);
     } else {
       const reason = prompt("سبب الرفض (اختياري):", "") ?? null;
       if (reason === null) { e.target.disabled = false; return; }
@@ -829,6 +844,32 @@ $("#reqList").addEventListener("click", async (e) => {
   } catch (err) { adminMsg(err.message, true); }
   await loadRequests();
 });
+async function loadWhatsApp() {
+  let s;
+  try { s = await adminApi("/api/admin/whatsapp"); }
+  catch (e) { $("#waState").textContent = e.message; return; }
+  const u = s.usage;
+  $("#waState").innerHTML = s.enabled
+    ? `مفعّل. أُرسل اليوم ${fmtN(u.sent_today)} من ${fmtN(u.daily_cap)} رسالة (المدفوعة ${fmtN(u.paid_today)} من ${fmtN(u.daily_paid_cap)}). رسائل الخدمة هذا الشهر: ${fmtN(u.service_this_month)} من حد مجاني 1000. الرسائل المدفوعة: ${s.allow_paid ? "مسموحة بموافقتك" : "محجوبة"}.`
+    : `غير مفعّل. عنوان Webhook: <code dir="ltr" class="copy">${esc(s.webhook_url)}</code> — احفظ في الأسرار بالأسفل: ${s.missing.map((n) => `<code dir="ltr">${esc(n)}</code>`).join(" ")}`;
+  $("#waRequest").disabled = $("#waRefresh").disabled = !s.enabled;
+  if (!s.enabled) { $("#waList").innerHTML = ""; return; }
+  const d = await adminApi("/api/admin/whatsapp/inbox?limit=30");
+  $("#waList").innerHTML = d.messages.length ? d.messages.map((m) => `<li><b dir="auto">${esc(m.name || "")} <span dir="ltr">+${esc(m.from)}</span></b>
+    <span class="muted small">${esc(fmtT(m.received))} · ${m.window.open ? `النافذة مفتوحة (${fmtN(Math.floor(m.window.seconds_left / 3600))} س)` : "النافذة مغلقة"}</span>
+    <span class="small" dir="auto">${esc(m.text || `[${m.type}]`)}</span>
+    ${m.window.open ? `<button type="button" class="ghost sm wa-reply" data-wa-to="${esc(m.from)}">رد</button>` : ""}</li>`).join("")
+    : `<li class="muted small">لا رسائل واردة بعد.</li>`;
+}
+$("#waRefresh").onclick = loadWhatsApp;
+$("#waList").addEventListener("click", (e) => { const t = e.target.dataset?.waTo; if (t) { $("#waTo").value = t; $("#waText").focus(); } });
+$("#waRequest").onclick = async () => {
+  const to = $("#waTo").value.trim(), text = $("#waText").value.trim();
+  if (!to || !text) return adminMsg("أدخل الرقم والنص.", true);
+  try { const r = await adminApi("/api/admin/whatsapp/request", {method: "POST", body: JSON.stringify({to, text})});
+    $("#waText").value = ""; adminMsg(`سُجّل الطلب ${r.request.id} بانتظار موافقتك في «طلبات AGOS». لم يُرسل شيء بعد.`); await loadRequests();
+  } catch (e) { adminMsg(e.message, true); }
+};
 $("#adminLogin").onclick = () => {
   const v = $("#adminCode").value.trim(); if (!v) return;
   try { sessionStorage.setItem(ADMIN_KEY, v); } catch { /* */ }
@@ -870,6 +911,120 @@ $("#mailTest").onclick = async () => {
   try { const r = await adminApi("/api/admin/mail/test", {method: "POST"}); adminMsg(`أُرسلت رسالة اختبار إلى ${r.to}.`); }
   catch (e) { adminMsg(e.message, true); }
 };
+// ---------- Authorized browser sessions (owner logs in himself; AGOS never sees the password) ----------
+const BS_ST = {active: "سارية", revoked: "ملغاة", expired: "منتهية"};
+const bs = {login: null, timer: null, url: null, queue: [], flushT: null, w: 1280, h: 800, busy: false};
+async function loadBrowserSessions() {
+  let d;
+  try { d = await adminApi("/api/admin/browser-sessions"); }
+  catch (e) { $("#bsState").textContent = e.message; return; }
+  $("#bsState").textContent = d.enabled ? "" : (d.note || "غير مفعّلة على الخادم.");
+  $("#bsStart").classList.toggle("hidden", !d.enabled || !!bs.login);
+  $("#bsList").innerHTML = d.sessions.length ? d.sessions.map((x) => `<li><b dir="auto">${esc(x.label)}</b>
+    <code dir="ltr">${esc((x.allowed_domains || []).join(", "))}</code>
+    <span class="muted small">${esc(BS_ST[x.status] || x.status)} · حتى ${esc(fmtT(x.expires))} · استُخدمت ${fmtN(x.uses || 0)} مرة${x.last_used ? ` · آخرها ${esc(fmtT(x.last_used))}` : ""}</span>
+    ${x.status === "active" ? `<button type="button" class="ghost sm danger" data-bsrevoke="${esc(x.id)}">إلغاء فوري</button>` : ""}</li>`).join("")
+    : `<li class="muted small">لا توجد جلسات مصرّح بها.</li>`;
+  $("#bsAudit").innerHTML = (d.audit || []).map((a) => `<li>${esc(fmtT(a.at))} — ${esc(a.action)}${a.url ? ` <span dir="ltr">${esc(a.url)}</span>` : ""}${a.reason ? ` (${esc(a.reason)})` : ""}</li>`).join("");
+}
+function bsShowLive(on) {
+  $("#bsLive").classList.toggle("hidden", !on);
+  $("#bsStart").classList.toggle("hidden", on);
+  if (!on) {
+    clearInterval(bs.timer); bs.timer = null; bs.login = null; bs.queue = [];
+    if (bs.url) { URL.revokeObjectURL(bs.url); bs.url = null; }
+    $("#bsFrame").removeAttribute("src");
+  }
+}
+async function bsFrame() {
+  if (!bs.login || bs.busy || $("#adminBody").classList.contains("hidden")) return;
+  bs.busy = true;
+  try {
+    const r = await fetch(`/api/admin/browser-sessions/login/${encodeURIComponent(bs.login)}/frame`, {headers: {"x-admin-code": adminCode()}, cache: "no-store"});
+    if (!r.ok) {
+      let j = {}; try { j = await r.json(); } catch { /* */ }
+      if (r.status === 404 || r.status === 400) { bsShowLive(false); adminMsg(typeof j.detail === "string" ? j.detail : "انتهت جلسة الدخول.", true); await loadBrowserSessions(); }
+      return;
+    }
+    bs.w = +r.headers.get("x-page-width") || 1280; bs.h = +r.headers.get("x-page-height") || 800;
+    $("#bsLiveUrl").textContent = r.headers.get("x-page-url") || "";
+    const u = URL.createObjectURL(await r.blob());
+    $("#bsFrame").src = u;
+    if (bs.url) URL.revokeObjectURL(bs.url);
+    bs.url = u;
+  } catch { /* network hiccup: next tick retries */ } finally { bs.busy = false; }
+}
+function bsSend(ev) {
+  // merge typed characters; events are relayed only, never kept or logged here
+  const last = bs.queue[bs.queue.length - 1];
+  if (ev.t === "text" && last && last.t === "text" && last.text.length < 400) last.text += ev.text; else bs.queue.push(ev);
+  if (!bs.flushT) bs.flushT = setTimeout(bsFlush, 120);
+}
+async function bsFlush() {
+  bs.flushT = null;
+  if (!bs.login || !bs.queue.length) return;
+  const events = bs.queue.splice(0, 60);
+  try { await adminApi(`/api/admin/browser-sessions/login/${encodeURIComponent(bs.login)}/input`, {method: "POST", body: JSON.stringify({events})}); }
+  catch (e) { adminMsg(e.message, true); }
+  events.length = 0;
+  setTimeout(bsFrame, 150);
+}
+const BS_KEYS = new Set(["Enter", "Backspace", "Tab", "Escape", "Delete", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
+$("#bsScreen").addEventListener("click", (e) => {
+  const img = $("#bsFrame"), rc = img.getBoundingClientRect();
+  if (!rc.width) return;
+  $("#bsScreen").focus();
+  bsSend({t: "click", x: Math.round((e.clientX - rc.left) * bs.w / rc.width), y: Math.round((e.clientY - rc.top) * bs.h / rc.height)});
+});
+$("#bsScreen").addEventListener("keydown", (e) => {
+  if (!bs.login) return;
+  e.stopPropagation(); // keys typed into the live view belong to the site (Escape must not close the drawer)
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return; // the paste event carries the text
+  if ((e.ctrlKey || e.metaKey) && /^[a-z]$/i.test(e.key)) { e.preventDefault(); bsSend({t: "key", key: `Control+${e.key.toLowerCase()}`}); return; }
+  if (e.key.length === 1 && !e.altKey) { e.preventDefault(); bsSend({t: "text", text: e.key}); return; }
+  if (BS_KEYS.has(e.key)) { e.preventDefault(); bsSend({t: "key", key: (e.shiftKey && e.key === "Tab") ? "Shift+Tab" : e.key}); }
+});
+$("#bsScreen").addEventListener("paste", (e) => {
+  const t = (e.clipboardData && e.clipboardData.getData("text")) || "";
+  e.preventDefault();
+  if (t) bsSend({t: "text", text: t.slice(0, 500)});
+});
+$("#bsScreen").addEventListener("wheel", (e) => { if (!bs.login) return; e.preventDefault(); bsSend({t: "scroll", dy: Math.round(e.deltaY)}); }, {passive: false});
+$("#bsLoginStart").onclick = async () => {
+  const start_url = $("#bsUrl").value.trim();
+  if (!start_url) return adminMsg("أدخل رابط صفحة الدخول.", true);
+  const allowed_domains = $("#bsDomains").value.split(/[\s,]+/).filter(Boolean);
+  $("#bsLoginStart").disabled = true;
+  try {
+    const r = await adminApi("/api/admin/browser-sessions/login", {method: "POST", body: JSON.stringify({start_url, label: $("#bsLabel").value.trim(), allowed_domains, ttl_days: +$("#bsTtl").value || 7})});
+    bs.login = r.login_id; bsShowLive(true);
+    adminMsg(`سجّل الدخول بنفسك في النافذة. النطاقات المسموحة: ${r.allowed_domains.join(", ")}`);
+    bs.timer = setInterval(bsFrame, 900); bsFrame(); $("#bsScreen").focus();
+  } catch (e) { adminMsg(e.message, true); } finally { $("#bsLoginStart").disabled = false; }
+};
+$("#bsGoBtn").onclick = () => { const u = $("#bsGoto").value.trim(); if (u) { bsSend({t: "goto", url: u}); $("#bsGoto").value = ""; } };
+$("#bsBack").onclick = () => bsSend({t: "back"});
+$("#bsSave").onclick = async () => {
+  if (!bs.login || !confirm("حفظ هذه الجلسة مشفّرة والتصريح لـ AGOS باستخدامها (قراءة فقط، بموافقتك لكل قراءة)؟")) return;
+  await bsFlush();
+  try { const r = await adminApi(`/api/admin/browser-sessions/login/${encodeURIComponent(bs.login)}/save`, {method: "POST"});
+    adminMsg(`حُفظت الجلسة «${r.session.label}» مشفّرة لـ ${r.session.allowed_domains.join(", ")} حتى ${fmtT(r.session.expires)}.`);
+    bsShowLive(false);
+  } catch (e) { adminMsg(e.message, true); }
+  await loadBrowserSessions();
+};
+$("#bsCancel").onclick = async () => {
+  if (!bs.login) return;
+  try { await adminApi(`/api/admin/browser-sessions/login/${encodeURIComponent(bs.login)}/cancel`, {method: "POST"}); } catch { /* */ }
+  bsShowLive(false); adminMsg("أُلغي تسجيل الدخول، ولم يُحفظ شيء."); await loadBrowserSessions();
+};
+$("#bsList").addEventListener("click", async (e) => {
+  const id = e.target.dataset?.bsrevoke; if (!id || !confirm("إلغاء هذه الجلسة الآن؟ تُحذف بياناتها المشفّرة ويُغلق أي استخدام جارٍ لها.")) return;
+  try { const r = await adminApi(`/api/admin/browser-sessions/${encodeURIComponent(id)}`, {method: "DELETE"});
+    adminMsg(r.worker_notified ? `أُلغيت الجلسة وحُذفت بياناتها، وأُغلق ${fmtN(r.closed_contexts)} استخدام جارٍ.` : "أُلغيت الجلسة وحُذفت بياناتها؛ تعذّر الوصول لعامل المتصفح الآن، ولن يُقبل أي استخدام لها.");
+  } catch (err) { adminMsg(err.message, true); }
+  await loadBrowserSessions();
+});
 (() => {
   const q = new URLSearchParams(location.search), g = q.get("google");
   if (g) {
@@ -882,3 +1037,73 @@ $("#mailTest").onclick = async () => {
   }
   adminLoad();
 })();
+
+// ---------- Tools and permissions (tool registry tiers, MCP servers) ----------
+async function loadTools() {
+  let d, m;
+  try { [d, m] = await Promise.all([adminApi("/api/admin/tools"), adminApi("/api/admin/mcp/servers")]); }
+  catch (e) { $("#toolList").innerHTML = `<li class="muted small">${esc(e.message)}</li>`; return; }
+  $("#toolList").innerHTML = d.tools.map((t) => `<li class="tool-row"><div class="req-head"><code dir="ltr">${esc(t.name)}</code>
+    <span class="muted small">${esc(t.source === "builtin" ? "مدمجة" : t.source)} · ${esc(SIDE_AR[t.side_effect] || t.side_effect)}${t.roles.length ? " · " + esc(t.roles.join("، ")) : ""}</span></div>
+    <div class="actions"><label class="small">المستوى <select data-tier="${esc(t.name)}" aria-label="مستوى ${esc(t.name)}">${t.allowed_tiers.map((x) =>
+      `<option value="${esc(x)}"${x === t.tier ? " selected" : ""}>${esc(TIER_AR[x] || x)}</option>`).join("")}</select></label>
+      ${t.override ? `<button type="button" class="ghost sm" data-reset="${esc(t.name)}">الافتراضي (${esc(TIER_AR[t.default_tier] || t.default_tier)})</button>` : ""}</div></li>`).join("");
+  $("#mcpList").innerHTML = m.servers.length ? m.servers.map((s) => `<li class="req"><div class="req-head"><b dir="ltr">${esc(s.name)}</b>
+    <span class="muted small">${esc(s.transport)} · ${fmtN(s.tools.length)} أداة${s.refreshed ? " · " + esc(fmtT(s.refreshed)) : ""}</span></div>
+    <p class="small muted" dir="ltr">${esc(s.url || (s.command || []).join(" "))}</p>
+    ${s.last_error ? `<p class="small" style="color:var(--bad)">${esc(s.last_error)}</p>` : ""}
+    ${(s.rejected || []).length ? `<p class="small muted">رُفضت ${fmtN(s.rejected.length)} أداة لمخالفتها القيود.</p>` : ""}
+    <div class="actions"><button type="button" class="ghost sm" data-mcp-refresh="${esc(s.name)}">تحديث القائمة</button>
+      <button type="button" class="ghost sm danger" data-mcp-del="${esc(s.name)}">حذف</button></div></li>`).join("")
+    : `<li class="muted small">لا توجد خوادم MCP.${m.stdio_available ? "" : " (stdio غير متاح: بيئة التنفيذ غير مفعّلة)"}</li>`;
+  try {
+    const a = await adminApi("/api/admin/tools/audit?limit=40");
+    $("#toolAudit").innerHTML = a.audit.map((x) => `<li>${esc(fmtT(x.at))} — ${esc(x.event)} <code dir="ltr">${esc(x.tool)}</code> ${esc(x.detail || "")}</li>`).join("");
+  } catch { /* the list above already shows the error */ }
+}
+$("#toolsRefresh").onclick = loadTools;
+$("#toolList").addEventListener("change", async (e) => {
+  const n = e.target.dataset?.tier; if (!n) return;
+  try { await adminApi(`/api/admin/tools/${encodeURIComponent(n)}/policy`, {method: "PUT", body: JSON.stringify({tier: e.target.value})});
+    adminMsg(`صار مستوى ${n}: ${TIER_AR[e.target.value]}.`); } catch (err) { adminMsg(err.message, true); }
+  await loadTools();
+});
+$("#toolList").addEventListener("click", async (e) => {
+  const n = e.target.dataset?.reset; if (!n) return;
+  try { await adminApi(`/api/admin/tools/${encodeURIComponent(n)}/policy`, {method: "DELETE"}); adminMsg(`أُعيد ${n} إلى الافتراضي.`); }
+  catch (err) { adminMsg(err.message, true); }
+  await loadTools();
+});
+$("#mcpTransport").onchange = () => {
+  const stdio = $("#mcpTransport").value === "stdio";
+  for (const id of ["#mcpUrlWrap", "#mcpHdrWrap", "#mcpHdrValWrap"]) $(id).classList.toggle("hidden", stdio);
+  $("#mcpCmdWrap").classList.toggle("hidden", !stdio);
+};
+$("#mcpAdd").onclick = async () => {
+  const transport = $("#mcpTransport").value;
+  const body = {name: $("#mcpName").value.trim(), transport,
+    roles: $("#mcpRoles").value.split(/[,،]/).map((x) => x.trim()).filter(Boolean)};
+  if (transport === "http") {
+    body.url = $("#mcpUrl").value.trim();
+    const hn = $("#mcpHdrName").value.trim(), hv = $("#mcpHdrValue").value;
+    if (hn && hv) body.headers = {[hn]: hv};
+  } else body.command = $("#mcpCmd").value.split("\n").map((x) => x.trim()).filter(Boolean);
+  $("#mcpAdd").disabled = true;
+  try { const r = await adminApi("/api/admin/mcp/servers", {method: "POST", body: JSON.stringify(body)});
+    $("#mcpHdrValue").value = "";
+    adminMsg(r.server.last_error ? `أُضيف ${r.server.name} وتعذّر جلب أدواته: ${r.server.last_error}` : `أُضيف ${r.server.name} مع ${r.server.tools.length} أداة (بموافقتك افتراضيًا).`, !!r.server.last_error);
+  } catch (err) { adminMsg(err.message, true); }
+  $("#mcpAdd").disabled = false;
+  await loadTools();
+};
+$("#mcpList").addEventListener("click", async (e) => {
+  const rf = e.target.dataset?.mcpRefresh, del = e.target.dataset?.mcpDel;
+  if (!rf && !del) return;
+  if (del && !confirm(`حذف خادم MCP ${del} وأدواته وأسراره؟`)) return;
+  e.target.disabled = true;
+  try {
+    if (rf) { const r = await adminApi(`/api/admin/mcp/servers/${encodeURIComponent(rf)}/refresh`, {method: "POST"}); adminMsg(`${rf}: ${r.server.tools.length} أداة.`); }
+    else { await adminApi(`/api/admin/mcp/servers/${encodeURIComponent(del)}`, {method: "DELETE"}); adminMsg(`حُذف ${del}.`); }
+  } catch (err) { adminMsg(err.message, true); }
+  await loadTools();
+});

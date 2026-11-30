@@ -820,8 +820,17 @@ SANDBOX_TRANSPORT = None  # tests: sandbox.mock_sandbox(...)
 
 
 async def _sandbox(path: str, payload: dict) -> dict:
-    from . import sandbox
-    return await sandbox.call(path, payload, transport=SANDBOX_TRANSPORT)
+    from . import exec_guard, sandbox
+    if not exec_guard.active():  # ALLOW_CODE_EXEC unset: exactly the previous path
+        return await sandbox.call(path, payload, transport=SANDBOX_TRANSPORT)
+    try:  # identity, quotas, concurrency, host-load breaker and per-run limits (app/exec_guard.py)
+        if path != "/exec":
+            return await sandbox.call(path, exec_guard.files_payload(payload), transport=SANDBOX_TRANSPORT)
+        async with exec_guard.slot(payload, kind=payload.get("language", "python")) as t:
+            t["result"] = await sandbox.call(path, t["payload"], transport=SANDBOX_TRANSPORT)
+        return t["result"]
+    except exec_guard.Denied as e:
+        return e.as_result()
 
 
 def sandbox_on() -> bool:
@@ -837,6 +846,19 @@ async def run_python(code: str) -> str:
     if sandbox_on():
         from . import sandbox
         return _clip(sandbox.format_exec(await _sandbox("/exec", {"language": "python", "code": code, "timeout_s": 60})))
+    from . import exec_guard
+    if exec_guard.active():  # in-process fallback: owner identities only, still under the caps and breaker
+        from . import sandbox
+        try:
+            async with exec_guard.slot({"language": "python", "code": code}, local=True) as t:
+                t["result"] = {"elapsed_s": None}
+                return await _run_local(code)
+        except exec_guard.Denied as e:
+            return sandbox.format_exec(e.as_result())
+    return await _run_local(code)
+
+
+async def _run_local(code: str) -> str:
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "main.py")
         with open(path, "w", encoding="utf-8") as f:
@@ -896,6 +918,11 @@ async def request_email(spec) -> str:
     return await approvals.request_email(spec)
 
 
+async def read_with_session(spec) -> str:
+    from . import browser_sessions
+    return await browser_sessions.read_with_session(spec)
+
+
 EXEC_TOOLS = ("run_python", "run_shell", "write_file", "read_file")
 SANDBOX_ONLY = ("run_shell", "write_file", "read_file")
 
@@ -904,6 +931,9 @@ def exec_allowed(tool: str, can_exec: bool) -> bool:
     if tool == "request_email":  # only where the owner's approvals center exists
         from . import approvals
         return approvals.enabled()
+    if tool == "read_with_session":  # only where the owner has an active authorized browser session
+        from . import approvals, browser_sessions
+        return approvals.enabled() and bool(browser_sessions.status().get("active"))
     if tool not in EXEC_TOOLS:
         return True
     return can_exec and (tool not in SANDBOX_ONLY or sandbox_on())
@@ -1019,12 +1049,20 @@ TOOLS = {
     "read_file": {"fn": read_file, "arg": "path", "desc": "قراءة ملف نصي من مساحة عمل المهمة. المدخل: {\"path\": \"data/a.csv\"}"},
     "request_email": {"fn": request_email, "arg": "spec",
                       "desc": "اقتراح رسالة بريد على المالك. لا تُرسل شيئًا: تُسجَّل في «طلبات AGOS» ولا تُرسل إلا بعد موافقته. استخدمها فقط إذا طلب المستخدم صراحةً إرسال بريد. المدخل: {\"spec\": {\"to\": \"name@example.com\", \"subject\": \"...\", \"body\": \"...\"}}"},
+    "read_with_session": {"fn": read_with_session, "arg": "url",
+                          "desc": "قراءة صفحة تحتاج تسجيل دخول، بجلسة متصفح صرّح بها المالك لهذا النطاق. قراءة فقط، وكل قراءة تحتاج موافقة المالك في «طلبات AGOS»؛ بعد موافقته استدعِها مرة أخرى بالرابط نفسه لتحصل على النص. المدخل: {\"url\": \"https://...\"}"},
 }
 
 
 async def call_tool(name: str, args: dict, allowed: set[str]) -> str:
-    if name not in TOOLS or name not in allowed:
-        return f"خطأ: الأداة '{name}' غير متاحة لهذا الوكيل. المتاح: {sorted(allowed)}"
+    """Every agent tool call: the tool registry checks the name, the role and the tier (auto / owner approval /
+    forbidden) before anything runs (app/tool_registry.py)."""
+    from . import tool_registry
+    return await tool_registry.call(name, args, allowed)
+
+
+async def call_builtin(name: str, args) -> str:
+    """Runs a builtin tool with no permission check; only the tool registry calls this."""
     spec = TOOLS[name]
     val = args.get(spec["arg"]) if isinstance(args, dict) else args
     if val is None and isinstance(args, dict) and len(args) == 1:

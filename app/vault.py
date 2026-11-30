@@ -24,7 +24,7 @@ NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
 # Known integrations: a name outside this list is allowed (custom) but marked as such.
 KNOWN = {
     "GOOGLE_OAUTH_CLIENT_ID": "google", "GOOGLE_OAUTH_CLIENT_SECRET": "google", "GOOGLE_REFRESH_TOKEN": "google",
-    "WHATSAPP_ACCESS_TOKEN": "whatsapp", "WHATSAPP_PHONE_NUMBER_ID": "whatsapp", "WHATSAPP_APP_SECRET": "whatsapp",
+    "WHATSAPP_TOKEN": "whatsapp", "WHATSAPP_ALLOW_PAID": "whatsapp", "WHATSAPP_ACCESS_TOKEN": "whatsapp", "WHATSAPP_PHONE_NUMBER_ID": "whatsapp", "WHATSAPP_APP_SECRET": "whatsapp",
     "WHATSAPP_VERIFY_TOKEN": "whatsapp", "BRAVE_API_KEY": "search", "TAVILY_API_KEY": "search",
     "GITHUB_TOKEN": "github", "OPENALEX_API_KEY": "research",
 }
@@ -51,6 +51,17 @@ def _key() -> bytes:
     if len(kek) < 32:
         raise VaultError("vault_not_configured")
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=b"agos-vault", info=b"agos-vault-v1").derive(kek.encode())
+
+
+def subkey(info: bytes) -> bytes:
+    """A separate AES-256 key for another encrypted store (e.g. browser sessions), derived from the same KEK with
+    its own HKDF info, so a ciphertext from one store can never be decrypted as the other."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    kek = os.environ.get("AGOS_BYOK_KEK", "")
+    if len(kek) < 32 or info == b"agos-vault-v1":
+        raise VaultError("vault_not_configured")
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=b"agos-vault", info=info).derive(kek.encode())
 
 
 def _load() -> dict:

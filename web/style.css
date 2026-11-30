@@ -237,6 +237,7 @@ ul.plain li{padding:8px 0;border-bottom:1px solid var(--line)}
 .secrets li{display:flex;gap:var(--s2);align-items:center;flex-wrap:wrap}
 .mail li{display:flex;flex-direction:column;gap:2px;padding:6px 8px;border:1px solid var(--line);border-radius:var(--r-md,8px)}
 .mail li.unread{border-inline-start:3px solid var(--accent)}
+.mail li .wa-reply{align-self:flex-start}
 .admin code.copy{user-select:all;word-break:break-all}
 .reqs{list-style:none;padding:0;margin:var(--s2) 0;display:flex;flex-direction:column;gap:8px}
 .req{border:1px solid var(--line);border-radius:var(--r);padding:8px 10px}.req.pending{border-inline-start:3px solid var(--accent)}
@@ -244,3 +245,15 @@ ul.plain li{padding:8px 0;border-bottom:1px solid var(--line)}
 .req-head{display:flex;justify-content:space-between;gap:var(--s2);flex-wrap:wrap}
 .req dl{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;margin:6px 0}.req dt{color:var(--muted)}.req dd{margin:0;word-break:break-all}
 .req-body{white-space:pre-wrap;background:var(--inset);border-radius:var(--r);padding:8px;max-height:220px;overflow:auto;font:inherit;font-size:var(--t-sm);margin:0}
+/* authorized browser sessions: live login view */
+.bs-live { margin: .5rem 0; }
+.bs-screen { border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; cursor: pointer; max-width: 100%; background: #111; }
+.bs-screen:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bs-screen img { display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; }
+#bsGoto { min-width: 12rem; flex: 1; }
+.tools-list,.mcp-list{list-style:none;padding:0;margin:0;display:grid;gap:var(--s2)}
+.tool-row{border:1px solid var(--line);border-radius:var(--r);padding:6px 8px}
+.tool-row .actions{margin-top:4px;align-items:center}
+.tool-row label{display:flex;flex-direction:row;align-items:center;gap:6px;color:var(--muted)}
+.tool-row select{width:auto;min-width:150px;padding:4px 8px}
+.admin textarea{width:100%;font:inherit}
