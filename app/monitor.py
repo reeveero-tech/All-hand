@@ -1,8 +1,8 @@
 """Production monitor (P6): checks each component every MONITOR_INTERVAL_S and alerts the owner on changes.
 
-Checks: history database, browser worker, execution sandbox, vault, and the last scheduled backup (BACKUP_STATUS_PATH,
-written by deploy/db-backup.sh; it fails if the last backup failed or is older than 30 hours), and the off-server copy
-(OFFSITE_STATUS_PATH, written by deploy/offsite-backup.sh; same rules, "disabled" while not configured).
+Checks: history database, browser worker, execution sandbox, vault, the code-execution guard, and the last scheduled
+backup (BACKUP_STATUS_PATH, written by deploy/db-backup.sh; it fails if the last backup failed or is older than 30 hours),
+and the off-server copy (OFFSITE_STATUS_PATH, written by deploy/offsite-backup.sh; same rules, "disabled" while not configured).
 A component counts as failing after 2 consecutive bad checks, so one slow answer does not page anyone. Each change
 (failing / recovered) is kept in a short in-memory log shown in /health. If the owner's Google account is connected,
 an email goes from that account to itself; nobody else is ever mailed, so it needs no approval.
@@ -104,8 +104,13 @@ async def _offsite() -> tuple[bool, str]:
     return offsite_check()
 
 
+async def _exec_guard() -> tuple[bool, str]:
+    from . import exec_guard
+    return exec_guard.monitor_check()  # "disabled" unless ALLOW_CODE_EXEC=1; fails while the load breaker is open
+
+
 CHECKS = {"database": _db, "browser": _browser, "sandbox": _sandbox, "vault": _vault, "backup": _backup,
-          "offsite": _offsite}
+          "exec_guard": _exec_guard, "offsite": _offsite}
 
 
 async def _notify(subject: str, body: str) -> None:
