@@ -261,7 +261,10 @@ async def test_an_edit_relinks_the_graph_on_postgres_and_keeps_history(use_pg):
     assert await memory.STORE.update(SPACE, "q1", {"content": "نفحة تشتري العبوات من مصنع الغرب"})
     assert _count(pg, "memory_edges", f"src = '{east}' or dst = '{east}'") == 0
     assert _count(pg, "memory_edges", "src = 'q1' and rel = 'supersedes' and dst = 'q0'") == 1
-    assert _count(pg, "memory_edges", "src = 'q1' and rel = 'about'") == 1
+    # the subject is still linked (to each entity of that name: identity is type + name, so topic and project)
+    about = pg.psql("select string_agg(distinct e.name, '|') from public.memory_edges g join public.memory_entities e "
+                    "on e.id = g.dst where g.src = 'q1' and g.rel = 'about'")
+    assert about == "متجر نفحة"
     assert pg.psql("select content_sha from public.memory_vectors where item_id = 'q1'") != sha0
     sig = await mh.HYBRID.signals(sh, "ما علاقة مصنع الشرق؟", await memory.STORE.list(SPACE))
     assert "graph" not in sig.get("q1", {})
