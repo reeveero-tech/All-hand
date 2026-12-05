@@ -67,7 +67,7 @@
 | web_search، fetch_url، world_bank | حقيقي | في CI بخادم ويب مزيّف فقط. اختبارات الشبكة (`tests/integration/test_network_research.py`، `RUN_NETWORK_TESTS=1`) لا تعمل في CI. شغّلتها من بيئة العمل: نجح `test_crossref_live_and_auto_open` وفشل اختبارا arXiv وstats.gov.sa بسبب اعتراض TLS في بيئة العمل نفسها (`CERTIFICATE_VERIFY_FAILED`)؛ القارئ يستخدم `trust_env=False` عمدًا ولم يُضعَّف | **mock-only في CI**؛ **UNVERIFIED حيًّا** |
 | research_sources | حقيقي | Crossref حيّ من بيئة العمل (اختبار واحد) | **تحقق حي جزئي** (Crossref فقط) |
 | calculate، read_file، write_file | حقيقي محلي | في CI | **verified (CI)** |
-| run_python، run_shell، toolsmith | حقيقي في Sandbox / Docker | اختبارات العزل في CI؛ `test_real_docker_isolation` يُتخطّى محليًا (لا Docker)، وCI سيطبع الآن سبب كل تخطٍّ (`pytest -rs`) | **verified (CI) بشرط أن لا يكون ضمن المتخطّى**؛ انظر سجل CI |
+| run_python، run_shell، toolsmith | حقيقي في Sandbox / Docker | سجل CI للتشغيل 47455514372 (`-rs`) أثبت أن `test_real_docker_isolation` **تُخطّي** («docker with python:3.12-slim not available») في كل تشغيل سابق؛ يسحب CI الصورة الآن ويفرض `AGOS_REQUIRE_DOCKER_IT=1` (T-8) | **UNVERIFIED حتى ينجح أول تشغيل CI بعد T-8**؛ ثم verified (CI) |
 | ask_owner | Telegram حقيقي | يستخدمه المالك في الإنتاج بحسب ما ذكره؛ لم أتحقق منه | **UNVERIFIED** |
 | browser_handoff، read_with_session | Browser Worker | اختبار Docker الشامل يحتاج `AGOS_DOCKER_E2E=1` | **mock-only** |
 | request_email، والأدوات البريدية الثلاث | Gmail API | بمحاكٍ فقط | **mock-only** |
@@ -85,6 +85,7 @@
 | T-5 | INFO | app/admin.py:696، :827، :1185 | أدوات المالك البريدية تُشغَّل بـ`tool_contract.run(eff, …, tool_registry.execute)` دون `call` | لا فحص دور، وهذا مقصود: لا دور يملكها، والمستدعي طلب المالك الموثَّق | التصميم سليم: عقد وسجل آثار ومفتاح مشتق من الطلب. الاختبارات: `tests/test_mail_send_ledger.py`، `tests/test_monitor_alert_ledger.py` |
 | T-6 | INFO | app/tool_registry.py:86 `ask_owner` (read/auto) و`browser_handoff` (read/auto) | يرسلان رسالة إلى المالك نفسه عبر Telegram | ليست طرفًا ثالثًا، فلا تحتاج سجل آثار، وحدّها 3 و5 استدعاءات في المهمة | قرار تصنيف موثّق في الكود، ويبقى للمالك أن يغيّره (يمكنه رفعهما إلى approval) |
 | T-7 | INFO | CI `.github/workflows/ci.yml:81` | `pytest -q` لا يطبع أسماء المتخطّى | لا دليل على أي اختبار حقيقي (Docker) تخطّاه CI | أُضيف `-rs` في هذا الـPR |
+| T-8 | MEDIUM | `tests/test_operational_toolsmith.py:133`، `.github/workflows/ci.yml` | `skipif(not _docker_ok())` يفحص وجود الصورة `python:3.12-slim`، وCI لا يسحبها | اختبار العزل الحقيقي لحاوية toolsmith (بلا شبكة، جذر للقراءة، مستخدم غير مميز، بلا بيئة المضيف) لم يعمل في CI قط، وكان يُعدّ دليلًا ضمنيًا | `docker pull python:3.12-slim` قبل الاختبارات، و`AGOS_REQUIRE_DOCKER_IT=1` يحوّل غياب الصورة أو Docker إلى فشل لا تخطٍّ |
 
 لا أدوات مكررة. ولا أداة غير قابلة للوصول إلا الأدوات البريدية الثلاث الخاصة بالمالك، ومستدعيها `admin.py` وهي مقصودة. لم أُضف أي أداة.
 
@@ -92,4 +93,4 @@
 
 - عمل أدوات القراءة حيًّا من الخادم (الإنتاج أو staging).
 - Gmail وBrowser Worker وMCP طرف ثالث، حيًّا.
-- عدد اختبارات Docker التي ينفذها CI فعلًا: سيظهر من `-rs` في أول تشغيل بعد هذا الـPR.
+- المتخطّى في CI (التشغيل 47455514372، 10 اختبارات): Docker E2E لـBrowser Worker (`AGOS_DOCKER_E2E`)، اختبار Browser Worker الحي (لا Playwright)، 3 اختبارات شبكة، 3 من `test_anchor.py` (Vault KV حقيقي)، واحد من `test_key_authority.py`، و`test_real_docker_isolation` (عولج في T-8).
