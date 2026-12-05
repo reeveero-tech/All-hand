@@ -88,6 +88,8 @@ def marker_problem(path: str = MARKER_PATH, lstat=os.lstat) -> str:
         d = lstat(os.path.dirname(path) or "/")
     except OSError:
         return "the staging marker's directory cannot be checked"
+    if not st.S_ISDIR(d.st_mode):
+        return f"the parent of the staging marker ({os.path.dirname(path)}) is not a directory"
     if d.st_uid != 0 or d.st_mode & 0o022:
         return f"the directory of the staging marker ({os.path.dirname(path)}) is not root-only writable"
     return ""
@@ -239,6 +241,10 @@ def check(spec: dict, text: str, run: dict, can_exec: bool) -> dict:
     return out
 
 
+def _positive_int(v) -> bool:
+    return type(v) is int and v >= 1  # bool is a subclass of int: excluded by the exact type check
+
+
 def case_verdict(c: dict) -> dict:
     """PASS / FAIL / INCOMPLETE for one case, with every reason. Status, error, failure events, task states and the
     receipt chain count, not only the content checks."""
@@ -259,8 +265,8 @@ def case_verdict(c: dict) -> dict:
         why.append("no receipt ledger summary")
     elif summ.get("chain_ok") is not True:  # False, None or absent: only a positive verification counts
         why.append(f"receipt chain not verified (chain_ok={summ.get('chain_ok')!r})")
-    elif not summ.get("count"):
-        why.append("no receipts")
+    elif not _positive_int(summ.get("count")):  # a real count of at least one receipt; never -1, "1", 0.5, True
+        why.append(f"no valid receipt count (count={summ.get('count')!r})")
     failed = [k for k, v in (c.get("checks") or {}).items() if v["result"] == "fail"]
     if failed:
         why.append("checks failed: " + ", ".join(failed))

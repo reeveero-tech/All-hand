@@ -91,6 +91,8 @@ def test_real_model_needs_the_host_bound_staging_marker(content, why):
     (_lstat(file_mode=_stat.S_IFREG | 0o666), "writable by group or others"),
     (_lstat(file_mode=_stat.S_IFREG | 0o664), "writable by group or others"),
     (_lstat(dir_uid=1000), "not root-only writable"),
+    (_lstat(dir_mode=_stat.S_IFREG | 0o755), "not a directory"),                # root-owned, 0755, but a file
+    (_lstat(dir_mode=_stat.S_IFLNK | 0o755), "not a directory"),                # a symlink in place of /etc
     (_lstat(dir_mode=_stat.S_IFDIR | 0o777), "not root-only writable"),
 ])
 def test_the_marker_must_be_root_owned_and_root_only_writable(lstat, why):
@@ -185,7 +187,17 @@ def _case(**kw):
     ({"receipts": {"summary": {}}}, "FAIL", "receipt chain not verified"),
     ({"receipts": None}, "FAIL", "no receipt ledger summary"),                            # no ledger at all
     ({"receipts": {}}, "FAIL", "no receipt ledger summary"),
-    ({"receipts": {"summary": {"chain_ok": True, "count": 0}}}, "FAIL", "no receipts"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": 0}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": -1}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": "1"}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": 0.5}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": 1.0}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": True}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": None}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True}}}, "FAIL", "no valid receipt count"),        # count absent
+    ({"receipts": {"summary": {"chain_ok": True, "count": [1]}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": 1}}}, "PASS", None),
+    ({"receipts": {"summary": {"chain_ok": True, "count": 7}}}, "PASS", None),
     ({"checks": {"a": {"result": "fail"}}}, "FAIL", "checks failed"),
     ({"checks": {"a": {"result": "pass"}, "b": {"result": "not_run"}}}, "INCOMPLETE", "not run"),
     ({"status": "failed", "checks": {"b": {"result": "not_run"}}}, "FAIL", "run status"),  # fail wins over not_run
