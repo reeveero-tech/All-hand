@@ -21,6 +21,25 @@ HOST = (lambda: "stage-1")
 STAGING = {"AGOS_ENV": "staging", "AGOS_EVAL_STAGING": "1", "AGOS_EVAL_MODEL": "m", "AGOS_EVAL_API_KEY": "k" * 20}
 
 
+import stat as _stat
+from types import SimpleNamespace
+
+
+def _lstat(file_mode=_stat.S_IFREG | 0o644, file_uid=0, dir_mode=_stat.S_IFDIR | 0o755, dir_uid=0, missing=()):
+    def lstat(p):
+        if p in missing:
+            raise FileNotFoundError(p)
+        if p == se.MARKER_PATH:
+            return SimpleNamespace(st_mode=file_mode, st_uid=file_uid)
+        if p == "/etc":
+            return SimpleNamespace(st_mode=dir_mode, st_uid=dir_uid)
+        raise AssertionError(f"unexpected lstat({p})")
+    return lstat
+
+
+ROOT_MARKER = _lstat()
+
+
 def _read(content):
     def read(p):
         if content is None:
@@ -45,7 +64,8 @@ def _read(content):
 ])
 def test_guard_refuses(env, model, out, why):
     with pytest.raises(se.Refused, match=why):
-        se.guard(model, Path(out), env, exists=NO_MARKERS, read=_read("agos-staging stage-1"), hostname=HOST)
+        se.guard(model, Path(out), env, exists=NO_MARKERS, read=_read("agos-staging stage-1"), hostname=HOST,
+                 lstat=ROOT_MARKER)
 
 
 @pytest.mark.parametrize("marker", ["/opt/agos-project", "/data/vault"])
@@ -56,17 +76,68 @@ def test_guard_refuses_a_host_with_production_markers(marker, model, env):
                  hostname=HOST)
 
 
-@pytest.mark.parametrize("content,why", [(None, "no staging marker"), ("agos-staging other-host", "not for this host"),
+@pytest.mark.parametrize("content,why", [(None, "cannot be read"), ("agos-staging other-host", "not for this host"),
                                          ("staging", "not for this host"), ("", "not for this host")])
 def test_real_model_needs_the_host_bound_staging_marker(content, why):
     with pytest.raises(se.Refused, match=why):
-        se.guard("real", Path("/tmp/x"), STAGING, exists=NO_MARKERS, read=_read(content), hostname=HOST)
+        se.guard("real", Path("/tmp/x"), STAGING, exists=NO_MARKERS, read=_read(content), hostname=HOST,
+                 lstat=ROOT_MARKER)
+
+
+@pytest.mark.parametrize("lstat,why", [
+    (_lstat(missing=(se.MARKER_PATH,)), "no staging marker"),
+    (_lstat(file_mode=_stat.S_IFLNK | 0o777), "not a regular file"),            # a symlink to a user's file
+    (_lstat(file_uid=1000), "not owned by root"),                              # created by the evaluation user
+    (_lstat(file_mode=_stat.S_IFREG | 0o666), "writable by group or others"),
+    (_lstat(file_mode=_stat.S_IFREG | 0o664), "writable by group or others"),
+    (_lstat(dir_uid=1000), "not root-only writable"),
+    (_lstat(dir_mode=_stat.S_IFREG | 0o755), "not a directory"),                # root-owned, 0755, but a file
+    (_lstat(dir_mode=_stat.S_IFLNK | 0o755), "not a directory"),                # a symlink in place of /etc
+    (_lstat(dir_mode=_stat.S_IFDIR | 0o777), "not root-only writable"),
+])
+def test_the_marker_must_be_root_owned_and_root_only_writable(lstat, why):
+    with pytest.raises(se.Refused, match=why):
+        se.guard("real", Path("/tmp/x"), STAGING, exists=NO_MARKERS, read=_read("agos-staging stage-1"),
+                 hostname=HOST, lstat=lstat)
+
+
+def test_a_temporary_marker_path_cannot_open_the_real_run(tmp_path):
+    """Review of #526: AGOS_STAGING_MARKER used to move the marker. A file the user wrote under /tmp with the right
+    content must not pass, whether passed by the variable or not; the variable itself is refused."""
+    fake = tmp_path / "agos-staging"
+    fake.write_text("agos-staging stage-1", encoding="utf-8")
+    real_read = lambda p: Path(p).read_text(encoding="utf-8")  # noqa: E731
+    with pytest.raises(se.Refused, match="AGOS_STAGING_MARKER is set"):
+        se.guard("real", Path("/tmp/x"), {**STAGING, "AGOS_STAGING_MARKER": str(fake)}, exists=NO_MARKERS,
+                 read=real_read, hostname=HOST)
+    # and the real filesystem check: a user-owned file is never accepted as the marker
+    assert "not owned by root" in se.marker_problem(str(fake)) or os.geteuid() == 0
+    assert se.MARKER_PATH == "/etc/agos-staging"
+
+
+def test_a_temporary_marker_in_a_real_subprocess_is_refused(tmp_path):
+    fake = tmp_path / "agos-staging"
+    import socket
+    fake.write_text(f"agos-staging {socket.gethostname()}", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AGOS_") and k not in se.PROD_CREDENTIALS}
+    env.update(AGOS_ENV="staging", AGOS_EVAL_STAGING="1", AGOS_EVAL_MODEL="m", AGOS_EVAL_API_KEY="k" * 20,
+               AGOS_STAGING_MARKER=str(fake))
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "staging_eval.py"), "--model", "real", "--out",
+                        str(tmp_path / "out")], env=env, capture_output=True, text=True, timeout=120, cwd=ROOT)
+    assert r.returncode == 3 and "AGOS_STAGING_MARKER is set" in r.stderr, r.stderr
+    assert not (tmp_path / "out").exists()
+    # without the variable, the fixed path is checked: this test host has no root-owned /etc/agos-staging
+    env.pop("AGOS_STAGING_MARKER")
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "staging_eval.py"), "--model", "real", "--out",
+                        str(tmp_path / "out")], env=env, capture_output=True, text=True, timeout=120, cwd=ROOT)
+    assert r.returncode == 3 and "/etc/agos-staging" in r.stderr, r.stderr
+    assert not (tmp_path / "out").exists()
 
 
 def test_guard_allows_staging():
     se.guard("scripted", Path("/tmp/agos-eval"), {}, exists=NO_MARKERS)
     se.guard("real", Path("/tmp/agos-eval"), STAGING, exists=NO_MARKERS, read=_read("agos-staging stage-1\n"),
-             hostname=HOST)
+             hostname=HOST, lstat=ROOT_MARKER)
 
 
 def test_a_refusal_exits_3_and_never_imports_the_app(tmp_path):
@@ -95,7 +166,7 @@ def test_selection():
 
 def _case(**kw):
     c = {"status": "done", "error": None, "tasks": {"t1": {"status": "done"}}, "failures": [],
-         "receipts": {"summary": {"chain_ok": True}}, "checks": {"contains_any": {"result": "pass"}}}
+         "receipts": {"summary": {"chain_ok": True, "count": 1}}, "checks": {"contains_any": {"result": "pass"}}}
     c.update(kw)
     return c
 
@@ -108,7 +179,25 @@ def _case(**kw):
     ({"tasks": {"t1": {"status": "failed"}}}, "FAIL", "tasks not done"),
     ({"tasks": {}}, "FAIL", "no task ran"),
     ({"failures": [{"type": "agent_error"}]}, "FAIL", "failure events"),
-    ({"receipts": {"summary": {"chain_ok": False}}}, "FAIL", "receipt chain"),
+    ({"receipts": {"summary": {"chain_ok": False, "count": 2}}}, "FAIL", "receipt chain not verified"),
+    ({"receipts": {"summary": {"chain_ok": None, "count": 2}}}, "FAIL", "receipt chain not verified"),
+    ({"receipts": {"summary": {"count": 2}}}, "FAIL", "receipt chain not verified"),       # chain_ok absent
+    ({"receipts": {"summary": {"chain_ok": "yes", "count": 2}}}, "FAIL", "receipt chain not verified"),
+    ({"receipts": {"summary": None, "items": []}}, "FAIL", "no receipt ledger summary"),
+    ({"receipts": {"summary": {}}}, "FAIL", "receipt chain not verified"),
+    ({"receipts": None}, "FAIL", "no receipt ledger summary"),                            # no ledger at all
+    ({"receipts": {}}, "FAIL", "no receipt ledger summary"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": 0}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": -1}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": "1"}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": 0.5}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": 1.0}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": True}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": None}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True}}}, "FAIL", "no valid receipt count"),        # count absent
+    ({"receipts": {"summary": {"chain_ok": True, "count": [1]}}}, "FAIL", "no valid receipt count"),
+    ({"receipts": {"summary": {"chain_ok": True, "count": 1}}}, "PASS", None),
+    ({"receipts": {"summary": {"chain_ok": True, "count": 7}}}, "PASS", None),
     ({"checks": {"a": {"result": "fail"}}}, "FAIL", "checks failed"),
     ({"checks": {"a": {"result": "pass"}, "b": {"result": "not_run"}}}, "INCOMPLETE", "not run"),
     ({"status": "failed", "checks": {"b": {"result": "not_run"}}}, "FAIL", "run status"),  # fail wins over not_run
