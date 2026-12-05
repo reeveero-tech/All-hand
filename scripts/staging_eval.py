@@ -11,7 +11,7 @@ is removed BEFORE the app is imported, so memory, runs, vault and the approval c
 Telegram, mail or WhatsApp credential exists in that vault, so no message can leave. Refuses to start when
 AGOS_ENV=production, on a host with production markers (/opt/agos-project, /data/vault), or when the output directory
 is inside /data. The real model additionally needs a positive staging identity (guard): AGOS_ENV=staging,
-AGOS_EVAL_STAGING=1, a staging marker file written on this host for this host name, and no production credential
+AGOS_EVAL_STAGING=1, the root-owned marker /etc/agos-staging (fixed path) for this host name, and no production credential
 in the environment (refused, not silently stripped).
 
 Verdict (exit code): PASS (0) only when at least one case ran and every case finished `done` with all its tasks
@@ -64,15 +64,43 @@ PROD_MARKERS = ("/opt/agos-project", "/data/vault")  # the production checkout a
 PROD_CREDENTIALS = ("SUPABASE_URL", "SUPABASE_SERVICE_KEY", "SUPABASE_KEY", "DATABASE_URL", "POSTGRES_DSN",
                     "AGOS_PG_DSN", "TELEGRAM_BOT_TOKEN", "GOOGLE_REFRESH_TOKEN", "GOOGLE_CLIENT_SECRET", "WHATSAPP_TOKEN",
                     "OPENROUTER_API_KEY", "APP_ACCESS_CODE", "AGOS_ADMIN_CODE", "AGOS_API_KEY")
-MARKER_ENV, MARKER_DEFAULT = "AGOS_STAGING_MARKER", "/etc/agos-staging"
+# The staging marker: one fixed path (no variable can move it), a regular file (not a symlink) owned by root and
+# writable by root only, in a directory only root can write; so the user running the evaluation cannot create or
+# replace it. AGOS_STAGING_MARKER, if set at all, is refused for a real-model run (it once moved the path).
+MARKER_PATH = "/etc/agos-staging"
+MARKER_ENV = "AGOS_STAGING_MARKER"
 
 
-def guard(model: str, out: Path, env=os.environ, exists=os.path.exists, read=None, hostname=None) -> None:
+def marker_problem(path: str = MARKER_PATH, lstat=os.lstat) -> str:
+    """'' when the marker at `path` and its directory are root-owned and not writable by anyone else, else why."""
+    import stat as st  # noqa: PLC0415
+    try:
+        m = lstat(path)
+    except OSError:
+        return f"no staging marker at {path} (the owner writes `agos-staging <host name>` there, as root)"
+    if not st.S_ISREG(m.st_mode):
+        return f"the staging marker at {path} is not a regular file (symlinks are refused)"
+    if m.st_uid != 0:
+        return f"the staging marker at {path} is not owned by root"
+    if m.st_mode & 0o022:
+        return f"the staging marker at {path} is writable by group or others"
+    try:
+        d = lstat(os.path.dirname(path) or "/")
+    except OSError:
+        return "the staging marker's directory cannot be checked"
+    if d.st_uid != 0 or d.st_mode & 0o022:
+        return f"the directory of the staging marker ({os.path.dirname(path)}) is not root-only writable"
+    return ""
+
+
+def guard(model: str, out: Path, env=os.environ, exists=os.path.exists, read=None, hostname=None,
+          lstat=os.lstat) -> None:
     """Refuse anything that could touch production. Raised before the app is imported.
 
     The real model needs a positive staging identity, not only the absence of AGOS_ENV=production: AGOS_ENV must be
-    `staging`, the host must carry a marker file (default /etc/agos-staging, written once by the owner on the
-    staging host) whose content is `agos-staging <this host name>`, no production marker path may exist, and no
+    `staging`, the host must carry the root-owned marker file /etc/agos-staging (fixed path, written once by the
+    owner as root on the staging host) whose content is `agos-staging <this host name>`, no production marker path
+    may exist, and no
     production credential may be in the environment. No software check can prove a host is not production; these
     make a run on the production host or with its configuration refuse instead of relying on one variable."""
     read = read or (lambda p: Path(p).read_text(encoding="utf-8"))
@@ -95,15 +123,18 @@ def guard(model: str, out: Path, env=os.environ, exists=os.path.exists, read=Non
         if prod:
             raise Refused(f"refused: production credentials in the environment ({', '.join(prod)}); a staging "
                           "evaluation runs without them")
-        marker = env.get(MARKER_ENV) or MARKER_DEFAULT
+        if env.get(MARKER_ENV):
+            raise Refused(f"refused: {MARKER_ENV} is set; the staging marker path is fixed at {MARKER_PATH}")
+        why = marker_problem(MARKER_PATH, lstat)
+        if why:
+            raise Refused("refused: " + why)
         try:
-            content = read(marker).strip()
+            content = read(MARKER_PATH).strip()
         except OSError:
-            raise Refused(f"refused: no staging marker at {marker} (write `agos-staging <host name>` there on the "
-                          "staging host)") from None
+            raise Refused(f"refused: the staging marker at {MARKER_PATH} cannot be read") from None
         want = f"agos-staging {hostname()}"
         if content != want:
-            raise Refused(f"refused: the staging marker at {marker} is not for this host (want `{want}`)")
+            raise Refused(f"refused: the staging marker at {MARKER_PATH} is not for this host (want `{want}`)")
     o = str(out.resolve())
     if o == "/data" or o.startswith("/data/") or o.startswith("/opt/agos-project"):
         raise Refused("refused: the output directory is inside a production data path")
@@ -223,9 +254,13 @@ def case_verdict(c: dict) -> dict:
         why.append("no task ran")
     if c.get("failures"):
         why.append("failure events: " + ", ".join(sorted({str(e.get("type")) for e in c["failures"]})))
-    summ = (c.get("receipts") or {}).get("summary") or {}
-    if summ.get("chain_ok") is False:
-        why.append("receipt chain broken")
+    summ = (c.get("receipts") or {}).get("summary")
+    if not isinstance(summ, dict):  # no ledger, or no summary of it: no evidence the chain is intact
+        why.append("no receipt ledger summary")
+    elif summ.get("chain_ok") is not True:  # False, None or absent: only a positive verification counts
+        why.append(f"receipt chain not verified (chain_ok={summ.get('chain_ok')!r})")
+    elif not summ.get("count"):
+        why.append("no receipts")
     failed = [k for k, v in (c.get("checks") or {}).items() if v["result"] == "fail"]
     if failed:
         why.append("checks failed: " + ", ".join(failed))
