@@ -78,7 +78,7 @@ jobs:
             hashicorp/vault@sha256:4e33b126a59c0c333b76fb4e894722462659a6bec7c48c9ee8cea56fccfd2569 server -dev
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8200/v1/sys/health >/dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:8200/v1/sys/health | grep -F '"version":"1.21.4"'
-      - run: pytest -q
+      - run: pytest -q -rs  # -rs: every skipped test and why, so CI shows which real (Docker, network) tests ran
         env:
           AGOS_TEST_VAULT_ADDR: http://127.0.0.1:8200
           AGOS_REQUIRE_KMS_IT: "1"     # tests/test_key_authority.py must run against the sandbox Vault here
