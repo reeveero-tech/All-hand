@@ -9,7 +9,13 @@
       "why": "base of all-hand and agos-sandbox; run directly by the toolsmith sandbox (app/toolsmith.py DEFAULT_IMAGE) and pulled in CI"
     },
     {
-      "ref": "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f",
+      "ref": "golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1",
+      "roles": ["base"],
+      "consumers": ["deploy/offsite/Dockerfile"],
+      "why": "build stage of agos-offsite: builds age v1.4.0 with a fixed golang.org/x/crypto; only the age binaries are copied"
+    },
+    {
+      "ref": "alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc",
       "roles": ["base", "direct"],
       "consumers": ["deploy/offsite/Dockerfile", "tests/integration/offsite_roundtrip.sh"],
       "why": "base of agos-offsite; run directly by the offsite-backup integration test"
@@ -39,13 +45,13 @@
       "why": "CI-only sandbox KMS (dev mode) for the key-authority tests"
     },
     {
-      "ref": "pgsty/minio:latest@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372",
+      "ref": "pgsty/silo:RELEASE.2026-12-07T07-00-00Z-distroless@sha256:f9785ef1b41589d4fb2363e4d2a1923c4349006b1cdcc842365374d64fdbfb3a",
       "roles": ["direct"],
       "consumers": ["tests/integration/offsite_roundtrip.sh"],
       "why": "S3 endpoint of the offsite-backup integration test (workflow offsite-backup); was outside the scan (BASELINE 5.1)"
     },
     {
-      "ref": "atmoz/sftp@sha256:0960390462a4441dbb63698d7c185b76a41ffcee7b78ff4adf275f3e66f9c475",
+      "ref": "atmoz/sftp:alpine@sha256:a4d5c4c5d7e43148f42ff049af68258f6b0a9dadacccd279bc6ef66de5ab680d",
       "roles": ["direct"],
       "consumers": ["tests/integration/offsite_roundtrip.sh"],
       "why": "sftp endpoint of the offsite-backup integration test (workflow offsite-backup); was outside the scan"
