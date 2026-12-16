@@ -5,7 +5,7 @@
 #   trixie-runtime  minbase + ca-certificates/netbase/tzdata + the shared libraries python:3.12-slim keeps for
 #                   CPython (same set as its ldd-driven apt-mark); this is the base of the experimental image
 #   trixie-build    trixie-runtime's sources + the CPython build dependencies of the official python image
-#   noble-minbase   Ubuntu noble minbase (ubuntu:noble is the agos-browser base)
+#   noble-minbase   Ubuntu noble minbase + apt (ubuntu:noble is the agos-browser base)
 #
 # All archives come from one snapshot instant (versions.env SNAPSHOT). SOURCE_DATE_EPOCH is that instant, so the
 # tarball depends only on the snapshot and the mmdebstrap version, never on when it ran.
@@ -57,8 +57,10 @@ case "$profile" in
       --customize-hook="upload $work/debian.sources /etc/apt/sources.list.d/debian.sources" \
       trixie "$out" "deb $deb trixie main" "deb $deb trixie-updates main" "deb $debsec trixie-security main" ;;
   noble-minbase)
+    # apt explicitly: mmdebstrap 1.4.x (the Ubuntu 24.04 runner's) leaves it out of an Ubuntu minbase, 1.5.x does
+    # not, and ubuntu:noble ships it; the lock is the same either way
     set -- --variant=minbase --keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg \
-      --aptopt='Acquire::Check-Valid-Until "false"' --aptopt='Acquire::Retries "5"' \
+      --aptopt='Acquire::Check-Valid-Until "false"' --aptopt='Acquire::Retries "5"' --include=apt \
       noble "$out" "deb $ubu noble main" "deb $ubu noble-updates main" "deb $ubu noble-security main" ;;
   *) echo "rootfs: unknown profile $profile" >&2; exit 1 ;;
 esac
