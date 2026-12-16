@@ -36,7 +36,7 @@ def test_baseline_gaps_are_now_targets():
     refs = {t["ref"].split("@")[0] for t in data["registry_images"]}
     assert {"pgsty/silo:RELEASE.2026-12-07T07-00-00Z-distroless", "atmoz/sftp:alpine"} <= refs  # used by workflow offsite-backup
     assert {b["name"] for b in data["built_images"]} == {"all-hand", "agos-sandbox", "agos-browser", "agos-offsite",
-                                                          "agos-vault-v2", "agos-vault-v1"}
+                                                          "agos-vault-v2", "agos-vault-v1", "agos-toolsmith"}
 
 
 def test_every_built_image_is_built_in_ci():

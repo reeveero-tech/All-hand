@@ -12,9 +12,10 @@
         ".github/workflows/ci.yml",
         "Dockerfile",
         "app/toolsmith.py",
-        "sandbox_worker/Dockerfile"
+        "sandbox_worker/Dockerfile",
+        "toolsmith_runtime/Dockerfile"
       ],
-      "why": "base of all-hand and agos-sandbox; run directly by the toolsmith sandbox (app/toolsmith.py DEFAULT_IMAGE) and pulled in CI"
+      "why": "base of all-hand, agos-sandbox and agos-toolsmith; run directly by the toolsmith sandbox (app/toolsmith.py DEFAULT_IMAGE) and pulled in CI"
     },
     {
       "ref": "golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1",
@@ -140,6 +141,12 @@
       "name": "agos-vault-v1",
       "context": "deploy/vault",
       "dockerfile": "Dockerfile.v1",
+      "build_args": []
+    },
+    {
+      "name": "agos-toolsmith",
+      "context": ".",
+      "dockerfile": "toolsmith_runtime/Dockerfile",
       "build_args": []
     }
   ],
