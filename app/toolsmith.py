@@ -318,7 +318,10 @@ def validate_request(payload: dict) -> dict:
 
 
 def promote(req: dict, actor: str) -> dict:
-    """The owner approved `req` (claimed once by app/admin.py). Re-verify the hash, then register."""
+    """The owner approved `req` (claimed once by app/admin.py). Re-verify the hash, then register. Only inside its
+    gateway builtin (approvals.require_gateway): called directly it refuses and changes nothing."""
+    from . import approvals  # noqa: PLC0415
+    approvals.require_gateway("tool.promote")
     p = req.get("payload") or {}
     op = _op(p.get("op_id", ""))
     d = op["data"]
@@ -336,6 +339,7 @@ def promote(req: dict, actor: str) -> dict:
                                     "tested": d["results"], "request": req.get("id", "")})
     from . import tool_registry  # noqa: PLC0415
     tool_registry.audit("generated_promoted", PREFIX + d["name"], actor, now_sha[:16], run_id="")
+    tool_registry.audit_bindings()
     return {"tool": PREFIX + d["name"], "sha256": now_sha}
 
 

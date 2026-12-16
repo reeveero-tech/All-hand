@@ -33,8 +33,34 @@ def _ephemeral_tool_log(monkeypatch):
     """Most tests have no data directory: the tool usage log may stay in memory here, and only here (the flag is
     honoured inside a pytest process only; app/tool_contract.py ephemeral_log_allowed). Tests of the fail-closed
     rule delete it."""
-    from app import tool_contract
+    from app import receipts, tool_contract
     monkeypatch.setenv(tool_contract.EPHEMERAL_ENV, "1")
+    # unit tests that set a run id without an orchestrator run get an in-memory run ledger (app/receipts.py
+    # _test_run_ledger); tests/test_central_receipts.py unsets this to test the fail-closed rule itself
+    monkeypatch.setenv(receipts.TEST_AUTO_LEDGER_ENV, "1")
+    receipts._TEST_RUN_LEDGERS.clear()
+    from app import approvals
+    # no run ledger or run id left over from an earlier test (it would be another run's)
+    ltok, rtok = receipts.LEDGER.set(None), approvals.RUN_ID.set("")
+    yield
+    approvals.RUN_ID.reset(rtok)
+    receipts.LEDGER.reset(ltok)
+    receipts._TEST_RUN_LEDGERS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _ephemeral_runs(monkeypatch):
+    """Most tests have no run store: runs may stay in memory here, and only here, labelled "ephemeral"
+    (app/store.py ephemeral_allowed: flag + pytest + non-production AGOS_ENV). Tests of the fail-closed rule
+    (tests/test_f4_durability.py) delete it. Store health counters start clean for every test."""
+    from app import store
+    monkeypatch.setenv(store.EPHEMERAL_ENV, "1")
+    monkeypatch.setattr(store, "RETRY_DELAY", 0)
+    monkeypatch.setattr(store, "PROBE_TTL", 0)  # every readiness check probes; tests of the cache set it
+    monkeypatch.setattr(store, "STATE", {**store.STATE, "writes_ok": 0, "writes_failed": 0,
+                                         "consecutive_write_failures": 0, "last_write_ok_at": None,
+                                         "last_write_error": "", "reads_failed": 0, "last_read_error": "",
+                                         "probe_ok": None, "probe_at": None, "probe_error": "", "probe_failures": 0})
     yield
 
 
