@@ -460,7 +460,7 @@ def inspect_run(status: str, tasks: dict, verdict: dict, ledger_summary: dict) -
     if status != "done":
         return status, []
     reasons = []
-    if not ledger_summary.get("chain_ok", True):
+    if not ledger_summary.get("chain_ok", False):  # no summary is no evidence: fail closed
         reasons.append(f"سجل الإيصالات تالف عند الإيصال {ledger_summary.get('broken_at')}")
     for tid, t in tasks.items():
         if t.get("status") != "done":
@@ -468,7 +468,14 @@ def inspect_run(status: str, tasks: dict, verdict: dict, ledger_summary: dict) -
             continue
         last = next((a.get("verdict") for a in reversed(t.get("attempts") or []) if a.get("verdict")), None) or {}
         ch = last.get("chain")
-        if ch and not ((ch.get("chief_auditor") or {}).get("pass") and (ch.get("inspector_general") or {}).get("pass")):
+        if not ch:
+            if t.get("decompose"):  # delegated: judged by its own sub-tasks, which are in `tasks` and checked here
+                subs = [s for s in tasks if str(s).startswith(f"{tid}.")]
+                if not subs:  # e.g. resumed without its sub-team: nothing verified it
+                    reasons.append(f"المهمة {tid} مفوضة لكن لا توجد مهام فرعية تحققت منها")
+                continue
+            reasons.append(f"المهمة {tid} انتهت دون سلسلة تحقق (لا مدقق رئيسي ولا مفتش عام)")
+        elif not ((ch.get("chief_auditor") or {}).get("pass") and (ch.get("inspector_general") or {}).get("pass")):
             reasons.append(f"المهمة {tid} لم تجتز المدقق الرئيسي أو المفتش العام")
     ch = verdict.get("chain") or {}
     if ch and not (ch.get("chief_auditor") or {}).get("pass", True):
