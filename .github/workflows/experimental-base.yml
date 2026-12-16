@@ -43,6 +43,7 @@ jobs:
             grep '^rootfs: ' "noble-minbase.$i.log"
           done
           sha256sum noble-minbase.1.tar noble-minbase.2.tar | tee noble-minbase.sha256
+          sudo python3 "$GITHUB_WORKSPACE/$EXP/tar_manifest.py" noble-minbase.1.tar > noble-minbase.manifest.tsv
           test "$(cut -d' ' -f1 noble-minbase.sha256 | sort -u | wc -l)" = 1
           grep -E '^(libc6|libc-bin)=' noble-minbase.1.tar.packages
       - name: SBOM and Grype of the noble rootfs (one DB)
@@ -67,6 +68,8 @@ jobs:
             ${{ runner.temp }}/ev/*.packages
             ${{ runner.temp }}/ev/*.version
             ${{ runner.temp }}/ev/*.log
+            ${{ runner.temp }}/ev/*.tsv
+            ${{ runner.temp }}/ev/*.mismatch
           if-no-files-found: error
           retention-days: 30
 
@@ -98,6 +101,7 @@ jobs:
               grep '^rootfs: ' "$RUNNER_TEMP/ev/$p.$i.log"
             done
             sha256sum "$p.1.tar" "$p.2.tar" | tee "$RUNNER_TEMP/ev/$p.sha256"
+            sudo python3 "$GITHUB_WORKSPACE/$EXP/tar_manifest.py" "$p.1.tar" > "$RUNNER_TEMP/ev/$p.manifest.tsv"
             test "$(cut -d' ' -f1 "$RUNNER_TEMP/ev/$p.sha256" | sort -u | wc -l)" = 1
             cp "$p.1.tar.packages" "$RUNNER_TEMP/ev/"; sudo rm -f "$p.2.tar"; sudo chmod a+r "$p.1.tar"
           done
@@ -154,6 +158,7 @@ jobs:
             echo "final filesystem is not reproducible"; exit 1
           fi
           sudo chmod a+r final.1.tar final.2.tar
+          python3 "$GITHUB_WORKSPACE/$EXP/tar_manifest.py" final.1.tar > "$RUNNER_TEMP/ev/final.manifest.tsv"
           ch=(--change 'ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin' --change 'ENV LANG=C.UTF-8' --change 'CMD ["python3"]')
           docker import "${ch[@]}" final.1.tar exp-python:local > /dev/null
           docker import "${ch[@]}" final.2.tar exp-python-2:local > /dev/null

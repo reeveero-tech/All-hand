@@ -55,11 +55,11 @@ case "$profile" in
       --include="$(echo $pkgs | tr ' ' ',')" \
       --customize-hook='rm -f "$1/etc/apt/sources.list"' \
       --customize-hook="upload $work/debian.sources /etc/apt/sources.list.d/debian.sources" \
-      trixie "$out" "deb $deb trixie trixie-updates main" "deb $debsec trixie-security main" ;;
+      trixie "$out" "deb $deb trixie main" "deb $deb trixie-updates main" "deb $debsec trixie-security main" ;;
   noble-minbase)
     set -- --variant=minbase --keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg \
       --aptopt='Acquire::Check-Valid-Until "false"' --aptopt='Acquire::Retries "5"' \
-      noble "$out" "deb $ubu noble noble-updates noble-security main" ;;
+      noble "$out" "deb $ubu noble main" "deb $ubu noble-updates main" "deb $ubu noble-security main" ;;
   *) echo "rootfs: unknown profile $profile" >&2; exit 1 ;;
 esac
 # the lock is checked inside the chroot before the tarball is written: any package not at exactly its locked
@@ -69,6 +69,11 @@ mmdebstrap --customize-hook='chroot "$1" dpkg-query -W -f="\${Package}=\${Versio
   --customize-hook='rm -f "$1/tmp/installed.lock"' "$@"
 got="$work/installed.lock"
 if [ "${LOCK_WRITE:-0}" = 1 ]; then cp "$got" "$lock"; fi
-if ! diff -u "$lock" "$got"; then echo "rootfs: $profile does not match $lock" >&2; exit 1; fi
+# one-line sources are "deb URI SUITE COMPONENT...": each suite (pocket) needs its own line, or the extra suites are
+# silently read as components and the -updates/-security fixes never arrive (the lock check is what caught that)
+if ! diff -u "$lock" "$got"; then
+    cp "$got" "$out.packages.mismatch"
+    echo "rootfs: $profile does not match $lock (resolved set kept in $out.packages.mismatch)" >&2; exit 1
+fi
 cp "$got" "$out.packages"
 echo "rootfs: $profile $(sha256sum "$out" | cut -d' ' -f1) $(wc -l < "$lock") packages (SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH)"

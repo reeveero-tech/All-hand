@@ -5,6 +5,13 @@
 #   python_requires check (wheel_check.py), then the repository's pytest suite with a JUnit report.
 # Exit status: setup errors fail; pytest's own result (0 or 1) is recorded for junit_compare.py, which judges it.
 set -eu
+# git and git-lfs (tests/test_oss_mirror.py, app.image_inventory need git): the same snapshot in both images, via the
+# repository's own deb_pin.sh, so neither side gets a newer git than the other
+/src/sandbox_worker/deb_pin.sh sources trixie 20261215T000000Z
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends git git-lfs > /dev/null
+dpkg-query -W -f='${Package}=${Version}\n' git git-lfs
+rm -rf /var/lib/apt/lists/*
 cp -a /src /tmp/repo
 cd /tmp/repo
 python3 -m venv /tmp/venv
@@ -14,8 +21,13 @@ python3 -m venv /tmp/venv
 /tmp/venv/bin/python -m pip install -q --report "/ev/pip-report.$TAG.json" -r requirements-dev.txt
 /tmp/venv/bin/python /src/experimental/base/wheel_check.py "/ev/pip-report.$TAG.json" > "/ev/wheels.$TAG.md"
 cat "/ev/wheels.$TAG.md" | tail -n 5
+# unprivileged, like CI's runner user: as root, tests that probe production paths (/data/vault) can create them and
+# make later tests refuse to run; root also bypasses the permission checks several tests rely on
+mkdir -p /tmp/home && chown -R nobody:nogroup /tmp/repo /tmp/venv /tmp/home
+touch "/ev/junit.$TAG.xml" && chown nobody:nogroup "/ev/junit.$TAG.xml"
 set +e
-/tmp/venv/bin/python -m pytest -q -rs -p no:cacheprovider --junitxml="/ev/junit.$TAG.xml"
+setpriv --reuid=nobody --regid=nogroup --clear-groups env HOME=/tmp/home \
+    /tmp/venv/bin/python -m pytest -q -rs -p no:cacheprovider --junitxml="/ev/junit.$TAG.xml"
 rc=$?
 set -e
 echo "pytest exit status in $TAG: $rc"

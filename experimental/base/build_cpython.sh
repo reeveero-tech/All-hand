@@ -27,7 +27,9 @@ rm python
 make -j "$nproc" "EXTRA_CFLAGS=${EXTRA_CFLAGS}" "LDFLAGS=${LDFLAGS} -Wl,-rpath='\$\$ORIGIN/../lib'" python >> /out/make.log 2>&1
 make install > /out/install.log 2>&1 || { tail -60 /out/install.log; exit 1; }
 # the modules the official build reports as missing must be the same here (checked again by probe.py)
-sed -n '/following modules are \|Failed to build\|could not be built/,/^$/p' /out/make.log > /out/missing-modules.txt
+# (empty file: make reported no missing or failed optional module)
+grep -A12 -E 'necessary bits to build|Failed to build|could not be built|were not built|following modules' \
+    /out/make.log > /out/missing-modules.txt || [ "$?" = 1 ]
 cd /
 find /usr/local -depth \( \( -type d -a \( -name test -o -name tests -o -name idle_test \) \) \
     -o \( -type f -a \( -name '*.pyc' -o -name '*.pyo' -o -name 'libpython*.a' \) \) \) -exec rm -rf '{}' +
