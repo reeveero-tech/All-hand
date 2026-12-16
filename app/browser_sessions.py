@@ -402,8 +402,30 @@ async def revoke(sid: str, actor: str) -> dict:
 
 
 # ------------------------------------------------------------------ use (read-only, approved)
+# The only builtins inside which an owner's authorized session may be used (tool_contract.GATEWAY, opened only by
+# app/tool_registry.py while it runs that builtin through tool_contract.run): an approved browser.session_read
+# (app/admin.py _gateway_run) and the verification read of an owner-reported registration (app/admin.py
+# run_registration_verify). Any other caller is refused (audited) before the session blob is opened.
+SESSION_USE_TOOLS = ("approved_session_read", "registration_verify_read")
+
+
 async def use(sid: str, url: str, *, run_id: str = "", request_id: str = "", actor: str = "") -> browser.BrowserResult:
-    """One read-only render with the session. Refusals are audited too."""
+    """One read-only render with the session, only inside one of SESSION_USE_TOOLS (see above). Refusals are
+    audited too."""
+    from . import tool_contract  # noqa: PLC0415
+    if tool_contract.GATEWAY.get() not in SESSION_USE_TOOLS:
+        with _LOCK:
+            d = _load()
+            _audit(d, "refused", sid, actor, reason="not_through_gateway", url=_safe_url(url), run_id=run_id,
+                   request=request_id)
+            _save(d)
+        return browser.BrowserResult(False, url, failure="session_not_through_gateway")
+    return await _render_with_session(sid, url, run_id=run_id, request_id=request_id, actor=actor)
+
+
+async def _render_with_session(sid: str, url: str, *, run_id: str = "", request_id: str = "",
+                               actor: str = "") -> browser.BrowserResult:
+    """The render itself (session policy: active, unexpired, allowed domain, final URL). Reached only from use()."""
     def refuse(why: str) -> browser.BrowserResult:
         with _LOCK:
             d = _load()
@@ -466,7 +488,10 @@ def validate_request(payload: dict) -> dict:
 
 
 async def execute_request(r: dict, actor: str) -> dict:
-    """Called by admin.requests_approve: performs exactly the stored read, stores the text encrypted for the run."""
+    """Called by admin.requests_approve: performs exactly the stored read, stores the text encrypted for the run.
+    Only inside its gateway builtin (approvals.require_gateway): called directly it refuses and reads nothing."""
+    from . import approvals
+    approvals.require_gateway("browser.session_read")
     p = r["payload"]
     res = await use(p["session_id"], p["url"], run_id=r.get("run_id") or "", request_id=r["id"], actor=actor)
     if not res.ok:
