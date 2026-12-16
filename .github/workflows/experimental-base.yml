@@ -37,7 +37,11 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/ev"; cd "$RUNNER_TEMP/ev"
           mmdebstrap --version | tee mmdebstrap.version
-          for i in 1 2; do sudo "$GITHUB_WORKSPACE/$EXP/rootfs.sh" noble-minbase "$PWD/noble-minbase.$i.tar" 2>&1 | tail -n 3; done
+          for i in 1 2; do
+            sudo "$GITHUB_WORKSPACE/$EXP/rootfs.sh" noble-minbase "$PWD/noble-minbase.$i.tar" > "noble-minbase.$i.log" 2>&1 \
+              || { grep -v '^I: ' "noble-minbase.$i.log"; exit 1; }
+            grep '^rootfs: ' "noble-minbase.$i.log"
+          done
           sha256sum noble-minbase.1.tar noble-minbase.2.tar | tee noble-minbase.sha256
           test "$(cut -d' ' -f1 noble-minbase.sha256 | sort -u | wc -l)" = 1
           grep -E '^(libc6|libc-bin)=' noble-minbase.1.tar.packages
@@ -53,6 +57,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/$EXP/findings.py" noble-rootfs noble-rootfs.grype.json | tee -a findings.md "$GITHUB_STEP_SUMMARY"
           rm -f noble-minbase.2.tar
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
         with:
           name: experimental-base-noble-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -61,6 +66,7 @@ jobs:
             ${{ runner.temp }}/ev/*.sha256
             ${{ runner.temp }}/ev/*.packages
             ${{ runner.temp }}/ev/*.version
+            ${{ runner.temp }}/ev/*.log
           if-no-files-found: error
           retention-days: 30
 
@@ -86,7 +92,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ev" "$RUNNER_TEMP/w"; cd "$RUNNER_TEMP/w"
           mmdebstrap --version | tee "$RUNNER_TEMP/ev/mmdebstrap.version"
           for p in trixie-runtime trixie-build; do
-            for i in 1 2; do sudo "$GITHUB_WORKSPACE/$EXP/rootfs.sh" "$p" "$PWD/$p.$i.tar" 2>&1 | tail -n 3; done
+            for i in 1 2; do
+              sudo "$GITHUB_WORKSPACE/$EXP/rootfs.sh" "$p" "$PWD/$p.$i.tar" > "$RUNNER_TEMP/ev/$p.$i.log" 2>&1 \
+                || { grep -v '^I: ' "$RUNNER_TEMP/ev/$p.$i.log"; exit 1; }
+              grep '^rootfs: ' "$RUNNER_TEMP/ev/$p.$i.log"
+            done
             sha256sum "$p.1.tar" "$p.2.tar" | tee "$RUNNER_TEMP/ev/$p.sha256"
             test "$(cut -d' ' -f1 "$RUNNER_TEMP/ev/$p.sha256" | sort -u | wc -l)" = 1
             cp "$p.1.tar.packages" "$RUNNER_TEMP/ev/"; sudo rm -f "$p.2.tar"; sudo chmod a+r "$p.1.tar"
