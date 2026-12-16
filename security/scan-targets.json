@@ -5,8 +5,8 @@
     {
       "ref": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
       "roles": ["base", "direct"],
-      "consumers": [".github/workflows/ci.yml", "Dockerfile", "app/toolsmith.py", "sandbox_worker/Dockerfile"],
-      "why": "base of all-hand and agos-sandbox; run directly by the toolsmith sandbox (app/toolsmith.py DEFAULT_IMAGE) and pulled in CI"
+      "consumers": [".github/workflows/ci.yml", ".github/workflows/experimental-base.yml", "Dockerfile", "app/toolsmith.py", "sandbox_worker/Dockerfile"],
+      "why": "base of all-hand and agos-sandbox; run directly by the toolsmith sandbox (app/toolsmith.py DEFAULT_IMAGE) and pulled in CI; pulled by the experimental-base workflow as the comparison baseline only (docs/security/BASE_FROM_SNAPSHOT.md)"
     },
     {
       "ref": "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f",

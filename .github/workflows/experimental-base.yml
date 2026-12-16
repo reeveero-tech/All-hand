@@ -1,0 +1,225 @@
+# EXPERIMENTAL ONLY (docs/security/BASE_FROM_SNAPSHOT.md). Builds a Debian trixie / Ubuntu noble root filesystem
+# and a CPython 3.12 runtime image from one pinned archive snapshot, measures reproducibility, SBOMs, Grype findings
+# and compatibility against python:3.12-slim. Nothing here is consumed by any production or consumer image, it is
+# not a required check, and it does not touch ci.yml. No secrets are used.
+name: experimental-base
+on:
+  pull_request:
+    paths:
+      - .github/workflows/experimental-base.yml
+      - experimental/base/**
+      - docs/security/BASE_FROM_SNAPSHOT.md
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  # same pinned scanners as the supply-chain job of ci.yml (<tool>_<version>_linux_amd64.tar.gz SHA-256)
+  SYFT_VERSION: "1.57.2"
+  SYFT_SHA256: "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b"
+  GRYPE_VERSION: "0.122.1"
+  GRYPE_SHA256: "f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538"
+  # one DB per job: `grype db update` once, never a silent refresh between scans
+  GRYPE_DB_AUTO_UPDATE: "false"
+  EXP: experimental/base
+jobs:
+  noble-rootfs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: tools (mmdebstrap from the runner's archive; syft and grype pinned, checksum verified)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq mmdebstrap ubuntu-keyring
+          bash "$EXP/install_scanners.sh"
+      - name: noble minbase from the snapshot, twice, sha256 compared
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ev"; cd "$RUNNER_TEMP/ev"
+          mmdebstrap --version | tee mmdebstrap.version
+          for i in 1 2; do sudo "$GITHUB_WORKSPACE/$EXP/rootfs.sh" noble-minbase "$PWD/noble-minbase.$i.tar" 2>&1 | tail -n 3; done
+          sha256sum noble-minbase.1.tar noble-minbase.2.tar | tee noble-minbase.sha256
+          test "$(cut -d' ' -f1 noble-minbase.sha256 | sort -u | wc -l)" = 1
+          grep -E '^(libc6|libc-bin)=' noble-minbase.1.tar.packages
+      - name: SBOM and Grype of the noble rootfs (one DB)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ev"
+          sudo chmod a+r noble-minbase.1.tar
+          docker import noble-minbase.1.tar exp-noble-rootfs:local > /dev/null
+          grype db update -q && grype db status -o json > db-status.json
+          syft scan docker:exp-noble-rootfs:local -q -o syft-json=noble-rootfs.syft.json -o cyclonedx-json=noble-rootfs.cdx.json
+          grype sbom:noble-rootfs.syft.json -q -o json > noble-rootfs.grype.json
+          python3 "$GITHUB_WORKSPACE/$EXP/findings.py" noble-rootfs noble-rootfs.grype.json | tee -a findings.md "$GITHUB_STEP_SUMMARY"
+          rm -f noble-minbase.2.tar
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: experimental-base-noble-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ev/*.json
+            ${{ runner.temp }}/ev/*.md
+            ${{ runner.temp }}/ev/*.sha256
+            ${{ runner.temp }}/ev/*.packages
+            ${{ runner.temp }}/ev/*.version
+          if-no-files-found: error
+          retention-days: 30
+
+  trixie-python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: tools (mmdebstrap from the runner's archive; syft, grype, cosign pinned, checksum verified)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq mmdebstrap debian-archive-keyring
+          bash "$EXP/install_scanners.sh"
+          . "$EXP/versions.env"
+          mkdir -p "$RUNNER_TEMP/cosign" && cd "$RUNNER_TEMP/cosign"
+          curl -fsSL -o cosign "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  cosign" | sha256sum -c -
+          chmod +x cosign && ./cosign version 2>&1 | grep -E "^GitVersion:\s+v${COSIGN_VERSION}$"
+          echo "$RUNNER_TEMP/cosign" >> "$GITHUB_PATH"
+      - name: trixie rootfs (runtime and build) from the snapshot, twice each, sha256 compared
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ev" "$RUNNER_TEMP/w"; cd "$RUNNER_TEMP/w"
+          mmdebstrap --version | tee "$RUNNER_TEMP/ev/mmdebstrap.version"
+          for p in trixie-runtime trixie-build; do
+            for i in 1 2; do sudo "$GITHUB_WORKSPACE/$EXP/rootfs.sh" "$p" "$PWD/$p.$i.tar" 2>&1 | tail -n 3; done
+            sha256sum "$p.1.tar" "$p.2.tar" | tee "$RUNNER_TEMP/ev/$p.sha256"
+            test "$(cut -d' ' -f1 "$RUNNER_TEMP/ev/$p.sha256" | sort -u | wc -l)" = 1
+            cp "$p.1.tar.packages" "$RUNNER_TEMP/ev/"; sudo rm -f "$p.2.tar"; sudo chmod a+r "$p.1.tar"
+          done
+          grep -E '^(libc6|libc-bin|libssl3t64|openssl|tzdata)=' "$RUNNER_TEMP/ev/trixie-runtime.1.tar.packages"
+      - name: CPython source, SHA-256 and Sigstore bundle (cosign, release manager identity)
+        run: |
+          set -euo pipefail
+          . "$EXP/versions.env"
+          mkdir -p "$RUNNER_TEMP/in" && cd "$RUNNER_TEMP/in"
+          base="https://www.python.org/ftp/python/${PYTHON_VERSION}/Python-${PYTHON_VERSION}.tar.xz"
+          curl -fsSL -o "Python-${PYTHON_VERSION}.tar.xz" "$base"
+          curl -fsSL -o "Python-${PYTHON_VERSION}.tar.xz.sigstore" "$base.sigstore"
+          echo "${PYTHON_SHA256}  Python-${PYTHON_VERSION}.tar.xz" | sha256sum -c -
+          cosign verify-blob --bundle "Python-${PYTHON_VERSION}.tar.xz.sigstore" \
+            --certificate-identity "$PYTHON_SIGNER_IDENTITY" --certificate-oidc-issuer "$PYTHON_SIGNER_ISSUER" \
+            "Python-${PYTHON_VERSION}.tar.xz" 2>&1 | tee "$RUNNER_TEMP/ev/cpython-signature.txt"
+          grep -qx 'Verified OK' "$RUNNER_TEMP/ev/cpython-signature.txt"
+          { echo "method=sigstore (cosign v${COSIGN_VERSION} verify-blob --bundle)"
+            echo "identity=$PYTHON_SIGNER_IDENTITY issuer=$PYTHON_SIGNER_ISSUER"
+            echo "sha256=$PYTHON_SHA256"; } >> "$RUNNER_TEMP/ev/cpython-signature.txt"
+          cp "Python-${PYTHON_VERSION}.tar.xz.sigstore" "$RUNNER_TEMP/ev/"
+          cp "$GITHUB_WORKSPACE/$EXP/versions.env" "$GITHUB_WORKSPACE/$EXP/build_cpython.sh" .
+      - name: CPython inside the trixie-build rootfs (no network), twice, sha256 compared
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/w"
+          docker import trixie-build.1.tar exp-trixie-build:local > /dev/null
+          for i in 1 2; do
+            mkdir -p "out$i"
+            docker run --rm --network none -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/out$i:/out" exp-trixie-build:local \
+              sh /in/build_cpython.sh > "$RUNNER_TEMP/ev/cpython-build.$i.log" 2>&1 \
+              || { tail -n 80 "$RUNNER_TEMP/ev/cpython-build.$i.log"; exit 1; }
+          done
+          sha256sum out1/cpython.tar out2/cpython.tar | tee "$RUNNER_TEMP/ev/cpython.sha256"
+          if [ "$(cut -d' ' -f1 "$RUNNER_TEMP/ev/cpython.sha256" | sort -u | wc -l)" != 1 ]; then
+            mkdir d1 d2 && tar -C d1 -xf out1/cpython.tar && tar -C d2 -xf out2/cpython.tar
+            (cd d1 && find . -type f -exec sha256sum {} + | sort -k2) > "$RUNNER_TEMP/ev/cpython.1.files"
+            (cd d2 && find . -type f -exec sha256sum {} + | sort -k2) > "$RUNNER_TEMP/ev/cpython.2.files"
+            diff "$RUNNER_TEMP/ev/cpython.1.files" "$RUNNER_TEMP/ev/cpython.2.files" | head -n 60
+            echo "CPython build is not reproducible (files that differ above)"; exit 1
+          fi
+          cp out1/runtime-deps.txt out1/build-info.txt out1/missing-modules.txt "$RUNNER_TEMP/ev/"
+          cp out1/configure.log "$RUNNER_TEMP/ev/cpython-configure.log"
+          cat out1/build-info.txt out1/missing-modules.txt
+      - name: final image filesystem (runtime rootfs + /usr/local), twice, then docker import
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/w"
+          for i in 1 2; do sudo "$GITHUB_WORKSPACE/$EXP/assemble.sh" trixie-runtime.1.tar "out$i/cpython.tar" out1/runtime-deps.txt "$PWD/final.$i.tar"; done
+          sha256sum final.1.tar final.2.tar | tee "$RUNNER_TEMP/ev/final.sha256"
+          test "$(cut -d' ' -f1 "$RUNNER_TEMP/ev/final.sha256" | sort -u | wc -l)" = 1
+          sudo chmod a+r final.1.tar final.2.tar
+          ch=(--change 'ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin' --change 'ENV LANG=C.UTF-8' --change 'CMD ["python3"]')
+          docker import "${ch[@]}" final.1.tar exp-python:local > /dev/null
+          docker import "${ch[@]}" final.2.tar exp-python-2:local > /dev/null
+          # the layer (diffID) is the filesystem and must match; the image ID also hashes the import time
+          for t in exp-python:local exp-python-2:local; do
+            echo "$t layer=$(docker inspect -f '{{json .RootFS.Layers}}' "$t") id=$(docker inspect -f '{{.Id}}' "$t")"
+          done | tee "$RUNNER_TEMP/ev/final-image.txt"
+          test "$(docker inspect -f '{{json .RootFS.Layers}}' exp-python:local)" = "$(docker inspect -f '{{json .RootFS.Layers}}' exp-python-2:local)"
+          docker import trixie-runtime.1.tar exp-trixie-rootfs:local > /dev/null
+          rm -f final.2.tar out2/cpython.tar && docker rmi -f exp-python-2:local exp-trixie-build:local > /dev/null
+          docker run --rm --network none exp-python:local python3 -c 'import sys; print(sys.version)'
+      - name: SBOM per stage (rootfs, CPython build, final image) and Grype on the rootfs and the final image (one DB)
+        env:
+          SYFT_FILE_METADATA_SELECTION: all
+          SYFT_FILE_METADATA_DIGESTS: sha256
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ev"
+          grype db update -q && grype db status -o json > db-status.json
+          syft scan docker:exp-trixie-rootfs:local -q -o syft-json=trixie-rootfs.syft.json -o cyclonedx-json=trixie-rootfs.cdx.json
+          mkdir -p "$RUNNER_TEMP/w/cpy" && tar -C "$RUNNER_TEMP/w/cpy" -xf "$RUNNER_TEMP/w/out1/cpython.tar"
+          syft scan "dir:$RUNNER_TEMP/w/cpy" -q -o syft-json=cpython-build.syft.json -o cyclonedx-json=cpython-build.cdx.json
+          syft scan docker:exp-python:local -q -o syft-json=final.syft.json -o cyclonedx-json=final.cdx.json
+          grype sbom:trixie-rootfs.syft.json -q -o json > trixie-rootfs.grype.json
+          grype sbom:final.syft.json -q -o json > final.grype.json
+          grype docker:exp-python:local -q -o json > final.direct.grype.json
+          for s in trixie-rootfs final final.direct; do
+            python3 "$GITHUB_WORKSPACE/$EXP/findings.py" "$s" "$s.grype.json"
+          done | tee -a findings.md "$GITHUB_STEP_SUMMARY"
+          # CPython itself as Syft sees it in the final image (binary cataloger), so the scan is not blind to it
+          python3 - <<'PY' | tee -a findings.md "$GITHUB_STEP_SUMMARY"
+          import json
+          arts = json.load(open("final.syft.json"))["artifacts"]
+          py = sorted({(a["name"], a["version"], a["type"]) for a in arts if a["name"] in ("python", "cpython", "pip")})
+          print(f"\nfinal image, Syft components for the interpreter: {py or 'NONE (Grype would be blind to CPython)'}")
+          PY
+      - name: capability comparison with python:3.12-slim (same probe in both)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ev"
+          docker pull -q python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          slim=python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          m=(-v "$GITHUB_WORKSPACE/$EXP:/exp:ro")
+          docker run --rm --network none "${m[@]}" "$slim" python3 /exp/probe.py > probe.slim.json
+          docker run --rm --network none "${m[@]}" exp-python:local python3 /exp/probe.py > probe.exp.json
+          python3 "$GITHUB_WORKSPACE/$EXP/compare.py" probe.slim.json probe.exp.json | tee capability.md
+          { echo "## capability comparison"; cat capability.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: pip ABI tags, requirements and the repository's pytest suite, in both interpreters
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ev"
+          slim=python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          for img in "$slim" exp-python:local; do
+            tag=$([ "$img" = "$slim" ] && echo slim || echo exp)
+            docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$PWD:/ev" -e TAG="$tag" "$img" sh /src/$EXP/pytest_in_image.sh \
+              > "pytest.$tag.log" 2>&1 || { tail -n 60 "pytest.$tag.log"; echo "setup failed in $tag (see log)"; exit 1; }
+            tail -n 3 "pytest.$tag.log"
+          done
+          python3 "$GITHUB_WORKSPACE/$EXP/junit_compare.py" junit.slim.xml junit.exp.xml | tee pytest-compare.md
+          { echo "## pytest, python:3.12-slim vs experimental"; cat pytest-compare.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: agos-sandbox built FROM the experimental image (scratch copy; real Dockerfiles untouched)
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/sbx" && cp -r "$GITHUB_WORKSPACE/sandbox_worker" "$RUNNER_TEMP/sbx"
+          sed -i -E 's#^FROM python:3\.12-slim@sha256:[0-9a-f]{64}#FROM exp-python:local#' "$RUNNER_TEMP/sbx/Dockerfile"
+          grep -n '^FROM' "$RUNNER_TEMP/sbx/Dockerfile" | tee "$RUNNER_TEMP/ev/sandbox-from.txt"
+          test "$(grep -c '^FROM exp-python:local' "$RUNNER_TEMP/sbx/Dockerfile")" = 2
+          git -C "$GITHUB_WORKSPACE" diff --exit-code -- sandbox_worker Dockerfile browser_worker deploy
+          # the gawk test suite and gawk_compat/run.py run inside this build (RUN steps of the Dockerfile)
+          DOCKER_BUILDKIT=1 docker build -t exp-agos-sandbox:local "$RUNNER_TEMP/sbx" > "$RUNNER_TEMP/ev/sandbox-build.log" 2>&1 \
+            || { tail -n 80 "$RUNNER_TEMP/ev/sandbox-build.log"; exit 1; }
+          grep -E 'gawk_compat|ALL TESTS|deb_pin:' "$RUNNER_TEMP/ev/sandbox-build.log" | tail -n 20
+          opts=(--rm --network none --cap-drop ALL --read-only --tmpfs /tmp --user 65534:65534
+                -v "$GITHUB_WORKSPACE/sandbox_worker/gawk_compat/pma_check.sh:/pma_check.sh:ro" --entrypoint sh)
+          docker run --security-opt seccomp=unconfined "${opts[@]}" exp-agos-sandbox:local /pma_check.sh /usr/local/bin/gawk \
+            | tee "$RUNNER_TEMP/ev/sandbox-pma.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: experimental-base-trixie-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ev/
+          if-no-files-found: error
+          retention-days: 30
