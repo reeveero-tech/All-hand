@@ -891,6 +891,11 @@ class Orchestrator:
             # A failed save or emit propagates; execute() resets this run's context variables either way.
             if self.persist:
                 r.saved = await self._persist_final()
+                if not r.saved and r.status == "done":  # F4: not stored = not done (state, result, receipts: one row)
+                    r.set_status("partial", "finished, but the final state could not be saved to the durable store")
+                    r.verdict = {**(r.verdict or {}), "pass": False, "persisted": False, "issues": [
+                        "تعذر حفظ حالة المهمة ونتيجتها وإيصالاتها في المخزن الدائم؛ لا تُعدّ مكتملة."]
+                        + list((r.verdict or {}).get("issues") or [])}
             await r.emit("run_finished", {"status": r.status, "usage": r.usage,
                                           "agents_spawned": r.agents_spawned, "saved": r.saved})
 
@@ -1001,7 +1006,7 @@ class Orchestrator:
                     return True
             except Exception:  # noqa: BLE001
                 pass
-            await asyncio.sleep(0.5 * (attempt + 1))
+            await asyncio.sleep(store.RETRY_DELAY * (attempt + 1))
         return False
 
     async def recall(self) -> list[dict]:
