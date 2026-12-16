@@ -21,12 +21,13 @@ python3 -m venv /tmp/venv
 /tmp/venv/bin/python -m pip install -q --report "/ev/pip-report.$TAG.json" -r requirements-dev.txt
 /tmp/venv/bin/python /src/experimental/base/wheel_check.py "/ev/pip-report.$TAG.json" > "/ev/wheels.$TAG.md"
 cat "/ev/wheels.$TAG.md" | tail -n 5
-# unprivileged, like CI's runner user: as root, tests that probe production paths (/data/vault) can create them and
-# make later tests refuse to run; root also bypasses the permission checks several tests rely on
+# venv first on PATH (tests run `python -m ...`, as CI does after setup-python). Unprivileged, like CI's runner
+# user: as root, tests that probe production paths (/data/vault) can create them and make later tests refuse to
+# run; root also bypasses the permission checks several tests rely on.
 mkdir -p /tmp/home && chown -R nobody:nogroup /tmp/repo /tmp/venv /tmp/home
 touch "/ev/junit.$TAG.xml" && chown nobody:nogroup "/ev/junit.$TAG.xml"
 set +e
-setpriv --reuid=nobody --regid=nogroup --clear-groups env HOME=/tmp/home \
+setpriv --reuid=nobody --regid=nogroup --clear-groups env HOME=/tmp/home PATH="/tmp/venv/bin:$PATH" \
     /tmp/venv/bin/python -m pytest -q -rs -p no:cacheprovider --junitxml="/ev/junit.$TAG.xml"
 rc=$?
 set -e
