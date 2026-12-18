@@ -12,6 +12,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 W="$(mktemp -d /tmp/offsite-it.XXXXXX)"
 P=offsite-it
 MINIO_IMAGE="${MINIO_IMAGE:-pgsty/silo:RELEASE.2026-12-16T00-00-00Z-distroless@sha256:48f08ae4e9e666cd609b71261c87d339b7f7b05ca9678296f5e19f954cc03cbb}"   # Silo, the maintained pgsty MinIO fork (formerly pgsty/minio; minio/minio images are no longer published)
+PG_SRC=pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061   # EVIDENCE ONLY: production-documented db image as source
 PG_BUILT=agos-pgvector:test   # built below from deploy/pgvector/Dockerfile (never pulled), like agos-offsite:test
 PASS=0; FAILN=0
 ok()   { echo "PASS: $*"; PASS=$((PASS + 1)); }
@@ -47,7 +48,7 @@ chmod 644 "$W/config/ssh_key"
 
 echo "== source database with data (pgvector, 6 tables incl. a vector column)"
 $DOCKER run -d --name $P-src --network host -e POSTGRES_PASSWORD=fakepw -e POSTGRES_USER=agos_admin -e POSTGRES_DB=agos \
-  -e PGPORT=55432 $PG_BUILT >/dev/null
+  -e PGPORT=55432 $PG_SRC >/dev/null
 $DOCKER run -d --name $P-dst --network host -e POSTGRES_PASSWORD=fakepw -e POSTGRES_USER=agos_admin -e POSTGRES_DB=scratch \
   -e PGPORT=55433 $PG_BUILT >/dev/null
 for port in 55432 55433; do
@@ -74,6 +75,8 @@ counts() {  # counts PORT DB
 }
 counts 55432 agos > "$W/src_counts"
 echo "source tables: $(wc -l < "$W/src_counts")"
+$DOCKER exec $P-src psql -X -At -U agos_admin -d agos -c "select version(), (select extversion from pg_extension where extname='vector'), datcollate, datctype from pg_database where datname='agos'"
+$DOCKER exec $P-dst psql -X -At -U agos_admin -d scratch -c "select version(), datcollate, datctype from pg_database where datname='scratch'"
 
 run_backup() {  # the real deploy/db-backup.sh, as in production compose; one dump then stop
   $DOCKER rm -f $P-backup >/dev/null 2>&1 || true
@@ -82,7 +85,7 @@ run_backup() {  # the real deploy/db-backup.sh, as in production compose; one du
     -e PGPASSWORD=fakepw -e PGDATABASE=agos -e BACKUP_INTERVAL_S=3600 -e BACKUP_KEEP=14 \
     -v "$ROOT/deploy/db-backup.sh:/script/db-backup.sh:ro" -v "$ROOT/deploy/backup-manifest.sql:/script/backup-manifest.sql:ro" \
     -v "$W/backups:/backups" -v "$W/status:/status" -v "$W/vault:/vault:ro" \
-    --entrypoint sh $PG_BUILT /script/db-backup.sh >/dev/null
+    --entrypoint sh $PG_SRC /script/db-backup.sh >/dev/null
   for _ in $(seq 60); do
     cur=$(cat "$W/backups/db/STATUS" 2>/dev/null || true)
     [ -n "$cur" ] && [ "$cur" != "$old" ] && break; sleep 1
