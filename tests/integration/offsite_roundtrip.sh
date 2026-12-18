@@ -200,7 +200,8 @@ echo "== 8. restore drill: the real deploy/restore-check.sh with its default ima
 if AGOS_DIR="$W" bash "$ROOT/deploy/restore-check.sh" "$W/backups/db" latest > "$W/rc.log" 2>&1 \
    && grep -q '^RESULT OK$' "$W"/receipts/restore_"$TS4"_*.txt; then
   ok "restore-check.sh: $(grep -E '^## (image|server|manifest):' "$W"/receipts/restore_"$TS4"_*.txt | tr '\n' ' ')"
-else bad "restore-check.sh: $(tail -n 20 "$W/rc.log")"; fi
+else bad "restore-check.sh: $(tail -n 20 "$W/rc.log")"
+  echo "---- receipt (evidence only) ----"; cat "$W"/receipts/restore_"$TS4"_*.txt || true; echo "---- end receipt ----"; fi
 grep -q '^## image: agos-pgvector:restore-check (sha256:' "$W"/receipts/restore_"$TS4"_*.txt \
   && ok "receipt names the drill image and its ID" || bad "receipt has no image ID"
 (cd "$W/receipts" && sha256sum -c restore_"$TS4"_*.txt.sha256 >/dev/null) && ok "receipt checksum verifies" || bad "receipt checksum"
